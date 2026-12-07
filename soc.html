@@ -6017,6 +6017,8 @@ navigate('dashboard');
       if (typeof window.SOMNis === 'function') { window.SOMNis(d, p); }
       else { console.warn('[SOM] SOMNis mungon — gjendja nuk u zëvendësua'); }
       if (window.SOMSync) window.SOMSync.vendosBanken(d);
+      /* dërgo menjëherë rreshtat lokalë që mungojnë në re (p.sh. skanimet e bëra para se të ekzekutohej SQL) */
+      try { if (window.SOMSync) await window.SOMSync.sinkronizo(true); } catch (e) {}
       const el = document.getElementById('som-login');
       if (el) el.remove();
       const ms = document.getElementById('som-shirit');
@@ -6087,28 +6089,42 @@ navigate('dashboard');
     let users = (db.users || []).slice();
     if (!users.some(x => x.id === u.id)) users.unshift(u);
 
+    /* Bashkimi me lokalen: pajisja që ka qenë më parë në re (_cloud) i mban
+       rreshtat lokalë që s'janë ende te serveri (p.sh. para se të krijohej
+       tabela) — nuk fshihen më gjatë hyrjes; dërgohen nga sinkronizimi i radhës.
+       pajisja e re/demo → zëvendësim i plotë si më parë. */
+    const lokale = (typeof window.__somGjendja === 'function') ? window.__somGjendja() : null;
+    const isCloud = !!(lokle && lokale._cloud);
+    function bashko(emri, renu) {
+      const cloud = Array.isArray(renu) ? renu : [];
+      if (!isCloud || !Array.isArray(lokle[emri])) return cloud;
+      const ids = {};
+      cloud.forEach(r => { if (r && r.id) ids[r.id] = 1; });
+      return cloud.concat(lokle[emri].filter(r => r && r.id && !ids[r.id]));
+    }
+
     const S = {
       users: users,
       departments: (db.departments && db.departments.length) ? db.departments : [...new Set(users.map(x => x.dept).filter(Boolean))],
-      tasks: db.tasks || [],
-      documents: db.documents || [],
-      purchases: db.purchases || [],
-      vehicles: db.vehicles || [],
-      fuel: db.fuel || [],
-      equipment: db.equipment || [],
-      templates: db.templates || [],
-      inspections: db.inspections || [],
-      workOrders: db.workOrders || [],
-      notifications: db.notifications || [],
-      leave: db.leave || [],
-      sysorders: db.sysorders || [],
-      settings: {
+      tasks: bashko('tasks', db.tasks),
+      documents: bashko('documents', db.documents),
+      purchases: bashko('purchases', db.purchases),
+      vehicles: bashko('vehicles', db.vehicles),
+      fuel: bashko('fuel', db.fuel),
+      equipment: bashko('equipment', db.equipment),
+      templates: bashko('templates', db.templates),
+      inspections: bashko('inspections', db.inspections),
+      workOrders: bashko('workOrders', db.workOrders),
+      notifications: bashko('notifications', db.notifications),
+      leave: bashko('leave', db.leave),
+      sysorders: bashko('sysorders', db.sysorders),
+      settings: (isCloud && lokale.settings) ? lokale.settings : {
         currency: 'EUR', euroLek: 98.5,
         company: { name: 'SHA. Ndërtimi', nui: 'L81234567A', addr: 'Rr. Dritan Hoxha 21, Tiranë' },
         leaveDays: 20, stock: {}
       },
       session: { userId: u.id },
-      protocolSeq: 0,
+      protocolSeq: (isCloud && lokale.protocolSeq) || 0,
       _cloud: true
     };
 
