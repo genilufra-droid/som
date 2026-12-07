@@ -3304,7 +3304,7 @@ window.SOM_CONFIG = {
     const items = [];
     if (kind === 'purchase') {
       const p = S.purchases.find(x => x.id === id); if (!p) return;
-      items.push(['Foto e kuponit origjinal', p.receiptUrl ? docLink('purchase', p.id, 'Hap foton') : '— i skanuar me OCR, foto nuk ruhet në demo']);
+      items.push(['Foto e kuponit origjinal', p.receiptUrl ? docLink('purchase', p.id, 'Hap foton') : '— pa skedar origjinal']);
       items.push(['Raport A4 i kuponit', `<span class="doclink" onclick="closeModal();openPurchaseReport('${p.id}')">📄 Kupon Blerjeje</span>`]);
       items.push(['Kush e regjistroi', docLink('employee', p.by, uname(p.by))]);
       items.push(['Furnitori', esc(p.vendor)]);
@@ -4464,6 +4464,46 @@ async function callRealOcr(file, kind) {
   if (!json.ok) throw new Error(json.error || 'OCR dështoi');
   return json;
 }
+async function shkargoKupon(file) {
+  /* Ngarkon skedarin origjinal (foto ose PDF) te Supabase Storage → kthen URL publik. */
+  const CFG = window.SOM_CONFIG;
+  if (!CFG || !CFG.url || !file) return null;
+  let s = null; try { s = JSON.parse(localStorage.getItem('som.session.v1') || 'null'); } catch (e) {}
+  if (!s || !s.access_token) return null; /* pa sesion → skedari nuk ngarkohet */
+  const ext = ((file.name || '').match(/\.[A-Za-z0-9]{1,5}$/) || ['.jpg'])[0].toLowerCase();
+  const emri = new Date().toISOString().slice(0, 10) + '-' +
+    (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2, 12)) + ext;
+  const path = 'kupona/' + emri;
+  const res = await fetch(CFG.url + '/storage/v1/object/' + path, {
+    method: 'POST',
+    headers: { apikey: CFG.key, Authorization: 'Bearer ' + s.access_token,
+               'Content-Type': file.type || 'application/octet-stream', 'x-upsert': 'false' },
+    body: file
+  });
+  if (!res.ok) throw new Error('ngarkimi ' + res.status);
+  return CFG.url + '/storage/v1/object/public/' + path;
+}
+function kuponGabim(el) { if (el) el.innerHTML = '<div style="text-align:center;padding:18px;color:var(--muted)">📎 Skedari origjinal nuk u gjet.</div>'; }
+function kuponHTML(url, paper) {
+  if (!url) return paper;
+  if (/\.pdf(\?|#|$)/i.test(url)) {
+    return `<div style="text-align:center;padding:22px 12px;border:1px dashed var(--line);border-radius:10px;background:#f7f9fc"><div style="font-size:34px">📄</div><div style="margin-top:6px"><a href="${esc(url)}" target="_blank" rel="noopener" style="font-weight:700">Hap faturën PDF</a></div></div>`;
+  }
+  return `<div><img src="${esc(url)}" style="width:100%;border-radius:10px;border:1px solid var(--line)" onerror="kuponGabim(this.parentNode)"></div>`;
+}
+async function shkarkoUrl(url, emri) {
+  try {
+    const r = await fetch(url); const b = await r.blob();
+    const u = URL.createObjectURL(b);
+    const a = document.createElement('a'); a.href = u; a.download = emri; a.click();
+    setTimeout(() => URL.revokeObjectURL(u), 4000);
+    toast('Shkarkimi filloi');
+  } catch (e) { window.open(url, '_blank'); }
+}
+function shkarkoKuponP(id) {
+  const p = S.purchases.find(x => x.id === id);
+  if (p && p.receiptUrl) shkarkoUrl(p.receiptUrl, 'kupon-' + p.date + (/\.pdf/i.test(p.receiptUrl) ? '.pdf' : '.jpg'));
+}
 
 // ---------------- Purchases + OCR ----------------
 let purchaseTab = 'history', purchaseSearch = '';
@@ -4498,7 +4538,7 @@ function renderPurchases() {
     if (purchaseSearch) { const q = purchaseSearch.toLowerCase(); list = list.filter(p => (p.vendor + ' ' + p.items.map(i => i.name).join(' ')).toLowerCase().includes(q)); }
     body = `<div class="filterbar"><input type="text" id="purchase-search" placeholder="🔍 Kërko sipas artikullit ose furnitorit… (p.sh. 'doreza' ose 'Gama')" value="${esc(purchaseSearch)}" oninput="purchaseSearch=this.value;renderView()"></div>
     <div class="panel" style="padding:6px 14px">${list.length ? `<table class="tbl"><tr><th>Kuponi</th><th>Furnitori</th><th>Data</th><th>Artikujt</th><th>Totali</th><th>Blerë nga</th><th></th></tr>
-    ${list.map(p => `<tr><td>${p.receiptUrl ? `<img class="thumb" src="${p.receiptUrl}" onclick="viewReceipt('${p.id}')">` : `<div class="fileicon" style="width:52px;height:52px">${icon('receipt', 22)}</div>`}</td>
+    ${list.map(p => `<tr><td>${p.receiptUrl ? (/\.pdf(\?|#|$)/i.test(p.receiptUrl) ? `<div class="fileicon" style="width:52px;height:52px;cursor:pointer" onclick="viewReceipt('${p.id}')">📄</div>` : `<img class="thumb" src="${p.receiptUrl}" onclick="viewReceipt('${p.id}')" onerror="this.style.display='none'">`) : `<div class="fileicon" style="width:52px;height:52px">${icon('receipt', 22)}</div>`}</td>
       <td>${docLink('purchase', p.id, p.vendor)}</td><td>${fmtDate(p.date)}</td>
       <td class="small">${p.items.map(i => esc(i.name) + ' ×' + i.qty).join('<br>')}</td>
       <td><b>${money(p.total)}</b></td><td>${esc(uname(p.by))}</td>
@@ -4621,14 +4661,27 @@ async function ocrRunScan() {
     toast('⚠️ OCR dështoi: ' + esc(e.message));
   }
 }
-function ocrSavePurchase() {
+async function ocrSavePurchase() {
+  if (ocrDraft.saving) return;
   const r = ocrDraft.data;
   const items = r.items.map((i, ix) => ({ name: $('#oc-in-' + ix).value || i.name, qty: +$('#oc-iq-' + ix).value || 1, price: +$('#oc-ip-' + ix).value || 0 }));
+  ocrDraft.saving = true;
+  let receiptUrl = null;
+  if (ocrDraft.file) {
+    try {
+      receiptUrl = await shkargoKupon(await ocrCompress(ocrDraft.file));
+    } catch (e) {
+      console.warn('[SOM] ngarkimi i kuponit dështoi:', e.message);
+      toast('⚠️ Skedari origjinal nuk u ruajt: ' + esc(e.message));
+    }
+  }
   S.purchases.unshift({ id: uid(), by: currentUserId, vendor: $('#oc-vendor').value || r.vendor, date: $('#oc-date').value || today(),
-    total: +$('#oc-total').value || 0, currency: 'EUR', status: 'pending_review', receiptUrl: ocrDraft.imgUrl, items,
+    total: +$('#oc-total').value || 0, currency: 'EUR', status: 'pending_review', receiptUrl, items,
     ocrText: ocrDraft.data?.ocrText || '', ocrConfidence: ocrDraft.data?.confidence || null });
   save(); closeModal(); purchaseTab = 'review'; refresh();
-  toast('Kuponi u ruajt — u dërgua në <b>radhën e verifikimit</b>');
+  toast(receiptUrl
+    ? 'Kuponi u ruajt <b>me skedarin origjinal</b> — u dërgua në radhën e verifikimit'
+    : 'Kuponi u ruajt — u dërgua në <b>radhën e verifikimit</b>');
 }
 function vatRate() { return Number((S.settings && S.settings.vat) || 20); }
 function vatOf(gross) { return gross - gross / (1 + vatRate() / 100); }
@@ -4648,12 +4701,11 @@ function rejectPurchase(id) { confirmDo('Kuponi do të hiqet nga regjistri dhe n
 function viewReceipt(id) {
   const p = S.purchases.find(x => x.id === id);
   openModal('Kuponi — ' + esc(p.vendor), `
-    ${p.receiptUrl ? `<img src="${p.receiptUrl}" style="width:100%;border-radius:10px;border:1px solid var(--line)">` : receiptPaperHTML({ vendor: p.vendor, date: p.date, items: p.items, total: p.total })}
-    <div class="f" style="margin-top:14px"><label>Artikujt</label>${p.items.map(i => `<div class="r-row" style="display:flex;justify-content:space-between;font-size:13px;padding:3px 0"><span>${esc(i.name)} ×${i.qty}</span><b>${money(i.price * i.qty)}</b></div>`).join('')}
+    ${kuponHTML(p.receiptUrl, receiptPaperHTML({ vendor: p.vendor, date: p.date, items: p.items, total: p.total }))}
+    <div class="f" style="margin-top:14px"><label>Artikujt</label>${p.items.map(i => `<div class="r-row" style="display:flex;justify-content:space-between;font-size:13px;padding:3px 0"><span>${esc(i.name)} ×${i.qty}</span><b>${money(i.price * i.qty)}</b></div>`).join('')}</div>
     <div style="display:flex;justify-content:space-between;font-weight:800;border-top:1px solid var(--line);padding-top:6px;margin-top:6px"><span>Totali</span><span>${money(p.total)}</span></div></div>`,
-    `<button class="btn primary" onclick="closeModal()">Mbyll</button>`, true);
+    `<button class="btn primary" onclick="closeModal()">Mbyll</button>${p.receiptUrl ? ` <button class="btn gray" onclick="shkarkoKuponP('${p.id}')">⬇ Shkarko origjinalin</button>` : ''}`, true);
 }
-
 // ---------------- Karburanti ----------------
 let fuelTab = 'history', fuelSearch = '';
 
@@ -4699,7 +4751,7 @@ function renderFuel() {
     <div class="panel" style="padding:6px 14px">
       ${list.length ? `<table class="tbl"><tr><th>Kuponi</th><th>Automjeti</th><th>Data</th><th>Pika</th><th>Litrat</th><th>Vlera</th><th>Kilometrazhi</th><th></th></tr>
       ${list.map(f => { const v = S.vehicles.find(x => x.id === f.vehicleId); return `<tr>
-        <td>${f.receiptUrl ? `<img class="thumb" src="${f.receiptUrl}" onclick="openFuelReceipt('${f.id}')">` : `<div class="fileicon" style="width:52px;height:52px;cursor:pointer" onclick="openFuelReceipt('${f.id}')">${icon('receipt', 22)}</div>`}</td>
+        <td>${f.receiptUrl ? (/\.pdf(\?|#|$)/i.test(f.receiptUrl) ? `<div class="fileicon" style="width:52px;height:52px;cursor:pointer" onclick="openFuelReceipt('${f.id}')">📄</div>` : `<img class="thumb" src="${f.receiptUrl}" onclick="openFuelReceipt('${f.id}')" onerror="this.style.display='none'">`) : `<div class="fileicon" style="width:52px;height:52px;cursor:pointer" onclick="openFuelReceipt('${f.id}')">${icon('receipt', 22)}</div>`}</td>
         <td>${docLink('fuel', f.id, (v?.plate || '?') + ' · ' + (v?.model || ''))}</td>
         <td>${fmtDate(f.date)}</td><td>${esc(f.station || '—')}</td><td>${f.liters} L</td><td><b>${money(f.amount)}</b></td>
         <td>${f.odometer ? f.odometer.toLocaleString('en-GB') : '—'}</td>
@@ -4709,7 +4761,7 @@ function renderFuel() {
   } else if (fuelTab === 'review') {
     body = `<div class="panel"><h2>Radha e verifikimit <span class="tag">${pending.length} në pritje</span></h2>
     ${pending.length ? pending.map(f => { const v = S.vehicles.find(x => x.id === f.vehicleId); return `<div class="alert">
-      ${f.receiptUrl ? `<img class="thumb" style="width:46px;height:46px;cursor:pointer" src="${f.receiptUrl}" onclick="openFuelReceipt('${f.id}')">` : `<div class="fileicon" style="width:46px;height:46px;cursor:pointer" onclick="openFuelReceipt('${f.id}')">${icon('receipt', 20)}</div>`}
+      ${f.receiptUrl ? (/\.pdf(\?|#|$)/i.test(f.receiptUrl) ? `<div class="fileicon" style="width:46px;height:46px;cursor:pointer" onclick="openFuelReceipt('${f.id}')">📄</div>` : `<img class="thumb" style="width:46px;height:46px;cursor:pointer" src="${f.receiptUrl}" onclick="openFuelReceipt('${f.id}')" onerror="this.style.display='none'">`) : `<div class="fileicon" style="width:46px;height:46px;cursor:pointer" onclick="openFuelReceipt('${f.id}')">${icon('receipt', 20)}</div>`}
       <div class="txt"><b>${esc(v?.plate || '?')}</b> — ${f.liters} L · ${money(f.amount)} · ${fmtDate(f.date)}<br><span class="muted small">${esc(f.station || '')} · nga ${esc(uname(f.driverId))}</span></div>
       <button class="btn gray sm" onclick="openFuelReceipt('${f.id}')">Hap</button>
       ${canApprove() ? `<button class="btn green sm" onclick="approveFuel('${f.id}')">Aprovo</button> <button class="btn danger sm" onclick="rejectFuel('${f.id}')">Refuzo</button>` : '<span class="badge b-amber">Në pritje të koordinatorit</span>'}
@@ -4830,19 +4882,33 @@ async function fuelRunScan() {
     toast('⚠️ OCR dështoi: ' + esc(e.message));
   }
 }
-function fuelSave() {
+async function fuelSave() {
+  if (fuelDraft.saving) return;
   const liters = +$('#fl-liters').value || 0, amount = +$('#fl-amount').value || 0;
+  fuelDraft.saving = true;
+  let receiptUrl = null;
+  if (fuelDraft.file) {
+    try {
+      receiptUrl = await shkargoKupon(await ocrCompress(fuelDraft.file));
+    } catch (e) {
+      console.warn('[SOM] ngarkimi i kuponit dështoi:', e.message);
+      toast('⚠️ Skedari origjinal nuk u ruajt: ' + esc(e.message));
+    }
+  }
   S.fuel.unshift({ id: uid(), vehicleId: ($('#fl-vehicle') ? $('#fl-vehicle').value : null) || fuelDraft.vehicleId || S.vehicles[0].id, driverId: currentUserId,
     date: $('#fl-date').value || today(), liters, amount, pricePerL: liters ? Math.round(amount / liters * 10000) / 10000 : 0,
-    odometer: +$('#fl-odo').value || null, station: $('#fl-station').value, status: 'pending_review', receiptUrl: fuelDraft.imgUrl,
+    odometer: +$('#fl-odo').value || null, station: $('#fl-station').value, status: 'pending_review', receiptUrl,
     ocrText: fuelDraft.data?.ocrText || '', ocrConfidence: fuelDraft.data?.confidence || null, plate: fuelDraft.data?.plate || '' });
-  save(); closeModal(); fuelTab = 'review'; refresh(); toast('Kuponi u ruajt — u dërgua në <b>radhën e verifikimit</b>');
+  save(); closeModal(); fuelTab = 'review'; refresh();
+  toast(receiptUrl
+    ? 'Kuponi u ruajt <b>me skedarin origjinal</b> — u dërgua në radhën e verifikimit'
+    : 'Kuponi u ruajt — u dërgua në <b>radhën e verifikimit</b>');
 }
 function openFuelReceipt(id) {
   const f = S.fuel.find(x => x.id === id);
   const v = S.vehicles.find(x => x.id === f.vehicleId) || {};
   openModal('Kuponi i karburantit — ' + esc(v.plate || ''), `
-    ${f.receiptUrl ? `<img src="${f.receiptUrl}" style="width:100%;border-radius:10px;border:1px solid var(--line)">` : fuelReceiptPaper(f)}
+    ${kuponHTML(f.receiptUrl, fuelReceiptPaper(f))}
     <div class="frow" style="margin-top:14px">
       <div class="f"><label>Automjeti</label><div class="ocr-field"><div class="v">${esc(v.plate || '—')} · ${esc(v.model || '')}</div></div></div>
       <div class="f"><label>Statusi</label><div class="ocr-field"><div class="v">${f.status === 'approved' ? 'Aprovuar' : 'Në pritje të verifikimit'}</div></div></div>
@@ -4857,10 +4923,8 @@ function openFuelReceipt(id) {
 }
 function downloadFuelReceipt(id) {
   const f = S.fuel.find(x => x.id === id);
-  if (!f.receiptUrl) return;
-  const a = document.createElement('a'); a.href = f.receiptUrl;
-  a.download = 'kupon-karburanti-' + f.date + '.jpg'; a.click();
-  toast('Shkarkimi filloi');
+  if (!f || !f.receiptUrl) return;
+  shkarkoUrl(f.receiptUrl, 'kupon-karburanti-' + f.date + (/\.pdf/i.test(f.receiptUrl) ? '.pdf' : '.jpg'));
 }
 function approveFuel(id) { const f = S.fuel.find(x => x.id === id); f.status = 'approved'; save(); closeModal(); refresh(); toast('Kuponi i karburantit u aprovua ✅'); }
 function rejectFuel(id) { S.fuel = S.fuel.filter(x => x.id !== id); save(); closeModal(); refresh(); toast('Kuponi u refuzua &amp; u hoq'); }
