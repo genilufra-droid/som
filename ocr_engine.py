@@ -44,7 +44,8 @@ def _clean(t):
 TOTAL_WORDS = ['totali', 'total', 'totaal', 'shuma', 'gjithsej', 'te betalen', 'paguar',
                'per pagese', 'amount due', 'grand total', 'totaalbedrag', 'eindtotaal']
 VAT_WORDS   = ['tvsh', 'vat', 'btw', 'taksa', 'tax', 'mwst']
-SUBTOTAL_W = ['nentotali', 'nëntotali', 'subtotal', 'subtotaal', 'neto', 'netto', 'excl']
+SUBTOTAL_W = ['nentotali', 'nëntotali', 'subtotal', 'subtotaal', 'neto', 'netto', 'excl',
+              'total pa tvsh', 'totali pa tvsh']
 DATE_RE     = re.compile(r'(\d{1,2})[./\-](\d{1,2})[./\-](\d{2,4})')
 LITERS_RE   = re.compile(r'(\d{1,3}(?:[.,]\d{1,3})?)\s*(?:l|lt|litra|ltr)\b', re.I)
 PLATE_RE    = re.compile(r'\b([A-Z]{2}[- ]?\d{2,4}[- ]?[A-Z]{1,3})\b')
@@ -98,8 +99,11 @@ def parse(lines):
     # Rregull: TOTALI = shuma më e madhe NË FUNDIN e dokumentit, ose vlera pas fjalës "TOTALI".
     # (kurrë numri i NUIS-it, datës, ose numrit të faturës)
     def _money_in(t):
-        """Kthen numrin monetar në rresht (me pikëpresje dhjetore), jo numra ID."""
-        cands = re.findall(r'\d{1,3}(?:[.\s]\d{3})*[.,]\d{2}\b|\b\d+[.,]\d{2}\b', t)
+        """Kthen numrin monetar në rresht: 52,740.00 / 1.234,56 / 12.50 (jo numra ID)."""
+        cands = re.findall(
+            r'\b\d{1,3}(?:[.,]\d{3})+[.,]\d{1,2}\b'
+            r'|\b\d{1,3}(?:[.,]\d{3})+\b'
+            r'|\d+[.,]\d{2}\b', t)
         if cands:
             return _num(cands[-1])
         return None
@@ -133,6 +137,19 @@ def parse(lines):
         if cand:
             out['total'] = max(cand)
 
+    # Nëse TVSH-ja nuk u lexua drejtpërdrejt: totali − nëntotali
+    if out['vat'] is None and out['total'] and out['subtotal'] and out['subtotal'] < out['total']:
+        out['vat'] = round(out['total'] - out['subtotal'], 2)
+    if out['vat_rate'] is None:
+        m = re.search(r'(\d{1,2})\s*%', full)
+        if m:
+            out['vat_rate'] = int(m.group(1))
+        elif out['vat'] and out['subtotal']:
+            try:
+                out['vat_rate'] = int(round(out['vat'] / out['subtotal'] * 100))
+            except ZeroDivisionError:
+                pass
+
     # Konsistencë: TVSH duhet të jetë më e vogël se totali
     if out['vat'] and out['total'] and out['vat'] >= out['total']:
         out['vat'] = None
@@ -162,7 +179,57 @@ def parse(lines):
     skip = TOTAL_WORDS + VAT_WORDS + SUBTOTAL_W + [
         'data', 'date', 'datum', 'fature', 'invoice', 'factuur', 'bon nr', 'nuis', 'kvk', 'tel', 'tel.',
         'ora', 'targa', 'karta', 'card', 'tarja', 'klant', 'kassa', 'kasir', 'nr:', 'nentotali']
-    for i, (t, _, _) in enumerate(texts):
+
+    def _name_ok(s):
+        s = s.strip()
+        if not (3 <= len(s) <= 45):
+            return False
+        if not re.search(r'[A-Za-z\u00C0-\u024F]{3}', s):
+            return False
+        tl = s.lower()
+        if any(w in tl for w in skip):
+            return False
+        if DATE_RE.search(s) or NUIS_RE.search(s.replace(' ', '')):
+            return False
+        if _money_in(s) is not None:
+            return False
+        return True
+
+    # Tabelë fature: emri -> (kod/njesi) -> sasi -> shuma e rreshtit (me TVSH)
+    seq = [t for t, _, _ in texts]
+    qty_re = re.compile(r'^\d{1,2}[.,]\d{2}$')
+    table = []
+    qi = 0
+    while qi < len(seq):
+        if qty_re.match(seq[qi].strip()):
+            monies, j = [], qi + 1
+            while j < len(seq) and j - qi <= 10:
+                w = seq[j].strip()
+                mv = _money_in(w)
+                if mv is not None:
+                    monies.append(mv)
+                elif monies and re.search(r'[A-Za-z\u00C0-\u024F]{3}', w):
+                    break
+                j += 1
+            if len(monies) >= 3:
+                k, block = qi - 1, []
+                while k >= 0 and k >= qi - 3:
+                    w = seq[k].strip()
+                    if _money_in(w) is not None:
+                        break
+                    block.insert(0, w)
+                    k -= 1
+                name = next((b for b in block if re.search(r'[A-Za-z\u00C0-\u024F]{3}', b)), '')
+                if name and _name_ok(name):
+                    qty = _num(seq[qi].strip()) or 0
+                    if qty > 0:
+                        table.append({'name': name.strip(' .:-'), 'qty': qty,
+                                      'price': round(monies[-1] / qty, 2)})
+        qi += 1
+    if table:
+        out['items'] = table[:15]
+
+    for i, (t, _, _) in enumerate([] if table else texts):
         tl = t.lower()
         if any(w in tl for w in skip):
             continue
