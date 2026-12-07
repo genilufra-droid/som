@@ -48,8 +48,8 @@ SUBTOTAL_W = ['nentotali', 'nëntotali', 'subtotal', 'subtotaal', 'neto', 'netto
 DATE_RE     = re.compile(r'(\d{1,2})[./\-](\d{1,2})[./\-](\d{2,4})')
 LITERS_RE   = re.compile(r'(\d{1,3}(?:[.,]\d{1,3})?)\s*(?:l|lt|litra|ltr)\b', re.I)
 PLATE_RE    = re.compile(r'\b([A-Z]{2}[- ]?\d{2,4}[- ]?[A-Z]{1,3})\b')
-INV_RE      = re.compile(r'(?:fatura?|invoice|kupon|fiskale)[^\d]{0,12}(?:nr\.?|no\.?|#)?\s*[:#]?\s*([A-Z0-9/\-]{3,20})', re.I)
-NUIS_RE     = re.compile(r'\b([A-Z]\d{8}[A-Z])\b')
+INV_RE      = re.compile(r'(?:fatura?|invoice|kupon|fiskale|num[eë]?ri)\b[^\d]{0,12}(?:nr\.?|no\.?|#)?\s*[:#]?\s*([A-Z0-9]*\d[A-Z0-9/\-]{0,19})', re.I)
+NUIS_RE     = re.compile(r'\b([A-Z]\d{8}[A-Z0-9])\b')
 
 
 def parse(lines):

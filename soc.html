@@ -666,7 +666,8 @@ ${merges.length ? `<mergeCells>${merges.map(m => `<mergeCell ref="${m}"/>`).join
     if (location.protocol === 'file:' || !window.fetch) {
       return Promise.reject(new Error('PA_SERVER'));
     }
-    return fetch('/api/report/pdf', {
+    const apiBase = (window.SOM_CONFIG && window.SOM_CONFIG.apiBase) || '';
+    return fetch(apiBase + '/api/report/pdf', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(ctx)
@@ -3142,7 +3143,8 @@ ${merges.length ? `<mergeCells>${merges.map(m => `<mergeCell ref="${m}"/>`).join
 <script>
 window.SOM_CONFIG = {
   url: 'https://hxqojwvegkdrhhvpyhlc.supabase.co',
-  key: 'sb_publishable_tx6FiX6D0dD9I7HcV4A1bw_efAMJZz4'
+  key: 'sb_publishable_tx6FiX6D0dD9I7HcV4A1bw_efAMJZz4',
+  apiBase: 'https://som-ocr.vercel.app'
 };
 </script>
 <!-- links.js (i integruar) -->
@@ -4433,10 +4435,30 @@ function openEmployeeKpi(id) {
 
 
 // ---------------- OCR i vërtetë (API) ----------------
+// Fotot e mëdha kompresohen përpara dërgimit (kufiri i serverit: 4.5 MB)
+async function ocrCompress(file) {
+  try {
+    if (!file || file.size <= 900 * 1024) return file;
+    const img = await createImageBitmap(file);
+    const max = 1920;
+    const scale = Math.min(1, max / Math.max(img.width, img.height));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(img.width * scale));
+    c.height = Math.max(1, Math.round(img.height * scale));
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    const blob = await new Promise(res => c.toBlob(res, 'image/jpeg', 0.88));
+    if (blob && blob.size > 0 && blob.size < file.size) {
+      const base = (file.name || 'foto').replace(/\.[^.]+$/, '');
+      return new File([blob], base + '.jpg', { type: 'image/jpeg' });
+    }
+  } catch (e) { /* nëse dështon kompresimi, dërgohet origjinali */ }
+  return file;
+}
 async function callRealOcr(file, kind) {
+  const apiBase = (window.SOM_CONFIG && window.SOM_CONFIG.apiBase) || '';
   const fd = new FormData();
-  fd.append('image', file);
-  const res = await fetch('/api/ocr?kind=' + encodeURIComponent(kind), { method: 'POST', body: fd });
+  fd.append('image', await ocrCompress(file));
+  const res = await fetch(apiBase + '/api/ocr?kind=' + encodeURIComponent(kind), { method: 'POST', body: fd });
   if (!res.ok) throw new Error('Serveri OCR ktheu ' + res.status);
   const json = await res.json();
   if (!json.ok) throw new Error(json.error || 'OCR dështoi');
@@ -4496,6 +4518,10 @@ function renderPurchases() {
     <button class="btn gray" onclick="openReport('purchases')">📄 Raport blerjesh</button></div>
     <div class="tabs">${tab('history','Historiku i blerjeve', S.purchases.filter(p => p.status === 'approved').length)}${tab('review','Radha e verifikimit', pending.length)}${tab('new','Blerje e re', '')}</div>${body}`;
 }
+// Parapamje për skedarë PDF (pa të dhëna demo)
+function pdfBoxHTML(name) {
+  return `<div class="receipt-paper" style="text-align:center;padding:26px 14px"><div style="font-size:32px">📄</div><div style="font-weight:800;margin-top:8px">Skedari PDF u ngarkua</div><div class="muted small" style="margin-top:4px;word-break:break-all">${esc(name || 'dokumenti.pdf')}</div><div class="muted small" style="margin-top:10px">Skenimi nis me butonin më poshtë — fushat plotësohen automatikisht.</div></div>`;
+}
 let ocrDraft = null;
 function openOcrModal() { ocrDraft = { step: 1, data: null, imgUrl: null }; renderOcrModal(); }
 function renderOcrModal() {
@@ -4503,7 +4529,7 @@ function renderOcrModal() {
   let body = '';
   if (d.step === 1) {
     body = `<div class="f"><label>Opsioni A — fotografoni / ngarkoni kuponin</label>
-      <input type="file" class="filedrop" id="ocr-file" accept="image/*" capture="environment" onchange="ocrFilePicked(this)">
+      <input type="file" class="filedrop" id="ocr-file" accept="image/*,.pdf" capture="environment" onchange="ocrFilePicked(this)">
       <label class="filebtn" for="ocr-file" id="ocr-lbl">${icon('camera', 16)} Fotografo ose zgjidh kuponin</label></div>
       <div class="f"><label>Opsioni B — provoni një kupon shembull</label>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -4514,10 +4540,10 @@ function renderOcrModal() {
     `;
   } else if (d.step === 2) {
     body = `${d.err ? `<div class="lock-note" style="background:#fff1f1;border-color:#ffd0d0;color:#a11">⚠️ OCR nuk arriti ta lexojë foton: ${esc(d.err)}<br><span class="muted small">Provoni një foto më të ndritshme dhe më të drejtë.</span></div>` : ''}
-      ${d.imgUrl ? `<img src="${d.imgUrl}" style="width:100%;border-radius:10px;border:1px solid var(--line);margin-bottom:12px">` : (d.data ? receiptPaperHTML(d.data) : '')}
+      ${d.imgUrl ? `<img src="${d.imgUrl}" style="width:100%;border-radius:10px;border:1px solid var(--line);margin-bottom:12px">` : (d.fileName ? pdfBoxHTML(d.fileName) : (d.data ? receiptPaperHTML(d.data) : ''))}
       <div style="text-align:center;margin-top:14px"><button class="btn primary" onclick="ocrRunScan()">${icon('zap', 15)} ${d.err ? 'Provo përsëri' : 'Lexo faturën (OCR)'}</button></div>`;
   } else if (d.step === 3) {
-    body = `<div style="position:relative">${d.imgUrl ? `<img src="${d.imgUrl}" style="width:100%;border-radius:10px">` : (d.data ? receiptPaperHTML(d.data) : '')}<div class="scanline"></div></div>
+    body = `<div style="position:relative">${d.imgUrl ? `<img src="${d.imgUrl}" style="width:100%;border-radius:10px">` : (d.fileName ? pdfBoxHTML(d.fileName) : (d.data ? receiptPaperHTML(d.data) : ''))}<div class="scanline"></div></div>
       <div class="ocr-steps" id="ocr-step">Po zbulohet dokumenti…</div>`;
   } else if (d.step === 4) {
     const r = d.data;
@@ -4543,6 +4569,11 @@ function ocrFilePicked(input) {
   if (!input.files[0]) return;
   const lb = $('#ocr-lbl'); if (lb) { lb.classList.add('picked'); lb.innerHTML = '✅ ' + esc(input.files[0].name); }
   ocrDraft.file = input.files[0];
+  if (input.files[0].type === 'application/pdf' || /\.pdf$/i.test(input.files[0].name)) {
+    ocrDraft.imgUrl = null; ocrDraft.fileName = input.files[0].name;
+    ocrDraft.data = null; ocrDraft.step = 2; renderOcrModal(); return;
+  }
+  ocrDraft.fileName = null;
   fileToDataURL(input.files[0], url => {
     ocrDraft.imgUrl = url;
     ocrDraft.data = null;              // s'ka të dhëna ende — do t'i nxjerrë OCR
@@ -4722,10 +4753,10 @@ function renderFuelModal() {
     `;
   } else if (d.step === 2) {
     body = `${d.err ? `<div class="lock-note" style="background:#fff1f1;border-color:#ffd0d0;color:#a11">⚠️ OCR nuk arriti ta lexojë kuponin: ${esc(d.err)}<br><span class="muted small">Provoni një foto më të ndritshme dhe më të drejtë.</span></div>` : ''}
-      ${d.imgUrl ? `<img src="${d.imgUrl}" style="width:100%;border-radius:10px;border:1px solid var(--line);margin-bottom:12px">` : `<div class="receipt-paper"><div class="r-head">SHELL<br><span style="font-weight:400;font-size:11px">Tiranë, Autostrada</span></div><div class="r-row"><span>Dizel</span><span>38.40 L</span></div><div class="r-row"><span>Çmimi/L</span><span>1.860</span></div><div class="r-total r-row"><span>TOTALI</span><span>${money(71.42)}</span></div><div style="text-align:center;margin-top:8px;font-size:11px">Data: ${fmtDate(today())}</div></div>`}
+      ${d.imgUrl ? `<img src="${d.imgUrl}" style="width:100%;border-radius:10px;border:1px solid var(--line);margin-bottom:12px">` : d.fileName ? pdfBoxHTML(d.fileName) : `<div class="receipt-paper"><div class="r-head">SHELL<br><span style="font-weight:400;font-size:11px">Tiranë, Autostrada</span></div><div class="r-row"><span>Dizel</span><span>38.40 L</span></div><div class="r-row"><span>Çmimi/L</span><span>1.860</span></div><div class="r-total r-row"><span>TOTALI</span><span>${money(71.42)}</span></div><div style="text-align:center;margin-top:8px;font-size:11px">Data: ${fmtDate(today())}</div></div>`}
     <div style="text-align:center;margin-top:14px"><button class="btn primary" onclick="fuelRunScan()">${icon('zap', 15)} ${d.err ? 'Provo përsëri' : 'Lexo kuponin (OCR)'}</button></div>`;
   } else if (d.step === 3) {
-    body = `<div style="position:relative">${d.imgUrl ? `<img src="${d.imgUrl}" style="width:100%;border-radius:10px">` : '<div class="receipt-paper"><div class="r-head">SHELL</div><div class="r-row"><span>Dizel</span><span>38.40 L</span></div><div class="r-total r-row"><span>TOTALI</span><span>' + money(71.42) + '</span></div></div>'}<div class="scanline"></div></div>
+    body = `<div style="position:relative">${d.imgUrl ? `<img src="${d.imgUrl}" style="width:100%;border-radius:10px">` : d.fileName ? pdfBoxHTML(d.fileName) : '<div class="receipt-paper"><div class="r-head">SHELL</div><div class="r-row"><span>Dizel</span><span>38.40 L</span></div><div class="r-total r-row"><span>TOTALI</span><span>' + money(71.42) + '</span></div></div>'}<div class="scanline"></div></div>
     <div class="ocr-steps" id="ocr-step">Po zbulohet dokumenti…</div>`;
   } else {
     const r = d.data;
@@ -4755,6 +4786,11 @@ function fuelFilePicked(input) {
   if (!input.files[0]) return;
   const lb = $('#fl-lbl'); if (lb) { lb.classList.add('picked'); lb.innerHTML = '✅ ' + esc(input.files[0].name); }
   fuelDraft.file = input.files[0];
+  if (input.files[0].type === 'application/pdf' || /\.pdf$/i.test(input.files[0].name)) {
+    fuelDraft.imgUrl = null; fuelDraft.fileName = input.files[0].name;
+    fuelDraft.data = null; fuelDraft.step = 2; renderFuelModal(); return;
+  }
+  fuelDraft.fileName = null;
   fileToDataURL(input.files[0], url => {
     fuelDraft.imgUrl = url; fuelDraft.data = null; fuelDraft.step = 2; renderFuelModal();
   });
@@ -6276,6 +6312,5 @@ navigate('dashboard');
 })();
 
 </script>
-<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
-<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a6624635093fee89',t:'MTc5NjYzMzMzNw=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a6624635093fee89',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+</body>
 </html>

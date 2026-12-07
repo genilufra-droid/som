@@ -65,6 +65,21 @@ def home():
                   'routes': ['/api/ocr', '/api/report/pdf']})
 
 
+def _rasterize(img):
+    """Imazhi normal kthehet i tillë; PDF-ja renditet në faqe PNG (maks. 5)."""
+    if not img.startswith(b'%PDF'):
+        return [img]
+    import io
+    import pypdfium2 as pdfium
+    doc = pdfium.PdfDocument(io.BytesIO(img))
+    out = []
+    for i in range(min(len(doc), 5)):
+        buf = io.BytesIO()
+        doc[i].render(scale=2.0).to_pil().save(buf, format='PNG')
+        out.append(buf.getvalue())
+    return out
+
+
 @app.route('/api/ocr', methods=['POST', 'OPTIONS'])
 def ocr():
     if request.method == 'OPTIONS':
@@ -76,8 +91,10 @@ def ocr():
         if not img:
             return _json({'ok': False, 'error': 'Nuk u gjet imazhi'}, 400)
 
-        result, _ = get_ocr()(img)
-        lines = [(t, float(s), b) for b, t, s in (result or [])]
+        lines = []
+        for page_img in _rasterize(img):
+            result, _ = get_ocr()(page_img)
+            lines.extend((t, float(s), b) for b, t, s in (result or []))
         data = parse_receipt(lines)
         data['kind'] = kind
         data['ok'] = True
