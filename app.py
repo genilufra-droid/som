@@ -80,6 +80,29 @@ def _rasterize(img):
     return out
 
 
+def _pdf_text_lines(img):
+    """PDF me tekst të brendshëm → rreshta (saktësi 100%); null nëse tekst i pamjaftueshëm."""
+    import io
+    import pypdfium2 as pdfium
+    doc = pdfium.PdfDocument(io.BytesIO(img))
+    parts = [doc[i].get_textpage().get_text_range() for i in range(min(len(doc), 5))]
+    lns = [x.strip() for x in '\n'.join(parts).replace('\r', '\n').split('\n') if x.strip()]
+    if len(' '.join(lns)) < 150:
+        return None
+    return [(x, 1.0, [[0, 0], [1, 0], [1, 1], [0, 1]]) for x in lns]
+
+
+def _score(d):
+    """Sa më shumë fusha të plota + bilanci totali = nëntotal + TVSH."""
+    n = sum(1 for f in ('vendor', 'date', 'invoiceNo', 'total', 'subtotal', 'vat') if d.get(f))
+    if d.get('items'):
+        n += 1
+    t, s, v = d.get('total'), d.get('subtotal'), d.get('vat')
+    if t and s and v and abs(t - s - v) < 0.05:
+        n += 2
+    return n
+
+
 @app.route('/api/ocr', methods=['POST', 'OPTIONS'])
 def ocr():
     if request.method == 'OPTIONS':
@@ -96,6 +119,13 @@ def ocr():
             result, _ = get_ocr()(page_img)
             lines.extend((t, float(s), b) for b, t, s in (result or []))
         data = parse_receipt(lines)
+        # PDF me tekst të brendshëm: provo edhe atë dhe zgjidh leximin më të saktin
+        if img.startswith(b'%PDF'):
+            tlines = _pdf_text_lines(img)
+            if tlines:
+                d2 = parse_receipt(tlines)
+                if _score(d2) > _score(data):
+                    data = d2
         data['kind'] = kind
         data['ok'] = True
         return _json(data)
