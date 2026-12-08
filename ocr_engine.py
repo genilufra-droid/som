@@ -69,24 +69,40 @@ def parse(lines):
     out['confidence'] = round(sum(s for _, s, _ in texts) / len(texts), 3) if texts else 0.0
 
     # --- Furnitori: rreshti i parë që duket emër firmë (jo etiketë/titull) ---
+    _VENDOR_LABELS = ('shites', 'shitës', 'shitesi', 'bleresi', 'blerësi', 'seller', 'buyer')
     def _vendor_ok(t):
-        tl = t.lower()
+        tl = t.lower().strip()
         return (bool(re.search(r'[A-Za-z]{3}', t)) and not DATE_RE.search(t)
                 and not any(w in tl for w in TOTAL_WORDS)
-                and len(t) <= 60 and not t.rstrip().endswith(':')
-                and 'fatur' not in tl and 'invoice' not in tl)
+                and len(t) <= 60 and ':' not in t
+                and 'fatur' not in tl and 'invoice' not in tl
+                and tl not in _VENDOR_LABELS)
     for t, s, b in texts[:4]:
         if _vendor_ok(t):
             out['vendor'] = t
             break
-    # Faturë elektronike: emri i shitësit pasohet nga rreshti i adresës
+    # Emri i shitësit pasohet nga rreshti i adresës (jo etiketë me ":")
     if not out['vendor']:
         for i in range(len(texts) - 1):
             t, nxt = texts[i][0], texts[i + 1][0]
+            if ':' in nxt:
+                continue
             if _vendor_ok(t) and re.match(
                     r'(adresa|rruga|rr\.|rrethi|fshati|komuna|lagjja|zona|km[\s\-]|bashkia|str\.|kd\s)',
                     nxt.lower().lstrip()):
                 out['vendor'] = t
+                break
+    # Blloku "Shitës: Emri / NIPT / Adresa" → emri 1-2 rreshta para NIPT-it
+    if not out['vendor']:
+        for i in range(len(texts) - 2):
+            t = texts[i][0]
+            if not _vendor_ok(t):
+                continue
+            for j in (i + 1, i + 2):
+                if NUIS_RE.fullmatch(texts[j][0].strip()):
+                    out['vendor'] = t
+                    break
+            if out['vendor']:
                 break
 
     # --- Data: ISO (2026-11-30) pari, pastë D/M/Y ---
@@ -103,7 +119,8 @@ def parse(lines):
             m = DATE_RE.search(t)
             if m:
                 d, mo, y = m.group(1), m.group(2), m.group(3)
-                y = '20' + y if len(y) == 2 else y
+                if len(y) == 2:
+                    y = ('20' if int(y) < 70 else '19') + y
                 try:
                     if 1 <= int(d) <= 31 and 1 <= int(mo) <= 12:
                         out['date'] = f"{y}-{int(mo):02d}-{int(d):02d}"
@@ -142,24 +159,27 @@ def parse(lines):
     def _money_in(t):
         """Kthen numrin monetar në rresht: 52,740.00 / 1.234,56 / 12.50 (jo numra ID)."""
         cands = re.findall(
-            r'\b\d{1,3}(?:[.,]\d{3})+[.,]\d{1,2}\b'
+            r'\b\d{1,3}(?: \d{3})+[.,]\d{1,2}\b'
+            r'|\b\d{1,3}(?:[.,]\d{3})+[.,]\d{1,2}\b'
             r'|\b\d{1,3}(?:[.,]\d{3})+\b'
             r'|\d+[.,]\d{2}\b', t)
         if cands:
             return _num(cands[-1])
         return None
 
-    # Faturë elektronike: "Totali per tu paguar" → vlera reale brenda 10 rreshtave
+    # Faturë elektronike: "Totali per tu paguar" → vlera më e madhe brenda 15 rreshtave
     for i, (t, _, _) in enumerate(texts):
         if 'tu paguar' in t.lower():
+            cands = []
             val = _money_in(t)
-            if val is None:
-                for j in range(i + 1, min(i + 11, len(texts))):
-                    val = _money_in(texts[j][0])
-                    if val is not None:
-                        break
-            if val:
-                out['total'] = val
+            if val is not None:
+                cands.append(val)
+            for j in range(i + 1, min(i + 16, len(texts))):
+                mv = _money_in(texts[j][0])
+                if mv is not None:
+                    cands.append(mv)
+            if cands:
+                out['total'] = max(cands)
             break
 
     for i, (t, _, _) in enumerate(texts):
@@ -189,6 +209,19 @@ def parse(lines):
                 out['vat_rate'] = int(mr.group(1))
         elif any(w in tl for w in TOTAL_WORDS) and out['total'] is None:
             out['total'] = val
+
+    # Platforma Qendrore e Faturave (DPT): blloku i vlerave "X,XX ALL"
+    # (neto, pa TVSH, TVSH, me TVSH, paguar, mbetur)
+    if 'shuma totale me tvsh' in low:
+        vals = []
+        for t, _, _ in texts:
+            m = re.match(r'^([\d][\d ]*[.,]\d{2})\s*ALL\s*$', t.strip(), re.I)
+            if m:
+                vals.append(_money_in(m.group(1)))
+        if len(vals) >= 4 and all(v is not None for v in vals[:4]) and vals[3] > vals[1] >= 0:
+            out['subtotal'] = vals[1]
+            out['vat'] = vals[2]
+            out['total'] = vals[3]
 
     # Nëse s'u gjet: merr vlerën monetare më të madhe në gjysmën e poshtme të dokumentit
     if out['total'] is None:
@@ -314,6 +347,31 @@ def parse(lines):
                 qy, pr = _num(m.group(2)), _num(m.group(3).split()[0])
                 if _name_ok(nm) and qy and pr and qy > 0 and pr > 0:
                     out['items'].append({'name': nm, 'qty': qy, 'price': pr})
+
+    # Platforma Qendrore e Faturave: rresht artikulli "Nr / Emri / Njësia / Sasi / Çmim"
+    if not out['items'] and 'shuma totale me tvsh' in low:
+        i = 0
+        while i < len(texts) - 1:
+            t = texts[i][0].strip()
+            if re.fullmatch(r'\d{1,2}', t):
+                nm = texts[i + 1][0].strip()
+                if _name_ok(nm):
+                    qty, price, j = None, None, i + 2
+                    while j < min(i + 6, len(texts)):
+                        w = texts[j][0].strip()
+                        if qty is None and re.fullmatch(r'\d{1,3}', w):
+                            qty = _num(w)
+                        elif qty is not None:
+                            mv = _money_in(w)
+                            if mv is not None:
+                                price = mv
+                                break
+                        j += 1
+                    if qty and price:
+                        out['items'].append({'name': nm.strip(' .:-'), 'qty': qty, 'price': price})
+                        i = j
+                        continue
+            i += 1
 
     for i, (t, _, _) in enumerate([] if (table or out['items']) else texts):
         tl = t.lower()
