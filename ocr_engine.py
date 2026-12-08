@@ -45,8 +45,9 @@ TOTAL_WORDS = ['totali', 'total', 'totaal', 'shuma', 'gjithsej', 'te betalen', '
                'per pagese', 'amount due', 'grand total', 'totaalbedrag', 'eindtotaal']
 VAT_WORDS   = ['tvsh', 'vat', 'btw', 'taksa', 'tax', 'mwst']
 SUBTOTAL_W = ['nentotali', 'nëntotali', 'subtotal', 'subtotaal', 'neto', 'netto', 'excl',
-              'total pa tvsh', 'totali pa tvsh']
-DATE_RE     = re.compile(r'(\d{1,2})[./\-](\d{1,2})[./\-](\d{2,4})')
+              'total pa tvsh', 'totali pa tvsh', 'pa tvsh']
+DATE_RE     = re.compile(r'(?<!\d)(\d{1,2})[./\-](\d{1,2})[./\-](\d{2,4})')
+ISO_DATE_RE = re.compile(r'\b(\d{4})-(\d{2})-(\d{2})\b')
 LITERS_RE   = re.compile(r'(\d{1,3}(?:[.,]\d{1,3})?)\s*(?:l|lt|litra|ltr)\b', re.I)
 PLATE_RE    = re.compile(r'\b([A-Z]{2}[- ]?\d{2,4}[- ]?[A-Z]{1,3})\b')
 INV_RE      = re.compile(r'(?:fatura?|invoice|kupon|fiskale|num[eë]?ri)\b[^\d]{0,12}(?:nr\.?|no\.?|#)?\s*[:#]?\s*([A-Z0-9]*\d[A-Z0-9/\-]{0,19})', re.I)
@@ -67,30 +68,70 @@ def parse(lines):
     }
     out['confidence'] = round(sum(s for _, s, _ in texts) / len(texts), 3) if texts else 0.0
 
-    # --- Furnitori: rreshti i parë që duket emër firme ---
+    # --- Furnitori: rreshti i parë që duket emër firmë (jo etiketë/titull) ---
+    def _vendor_ok(t):
+        tl = t.lower()
+        return (bool(re.search(r'[A-Za-z]{3}', t)) and not DATE_RE.search(t)
+                and not any(w in tl for w in TOTAL_WORDS)
+                and len(t) <= 60 and not t.rstrip().endswith(':')
+                and 'fatur' not in tl and 'invoice' not in tl)
     for t, s, b in texts[:4]:
-        if re.search(r'[A-Za-z]{3}', t) and not DATE_RE.search(t) and not any(w in t.lower() for w in TOTAL_WORDS):
-            if len(t) <= 60:
+        if _vendor_ok(t):
+            out['vendor'] = t
+            break
+    # Faturë elektronike: emri i shitësit pasohet nga rreshti i adresës
+    if not out['vendor']:
+        for i in range(len(texts) - 1):
+            t, nxt = texts[i][0], texts[i + 1][0]
+            if _vendor_ok(t) and re.match(
+                    r'(adresa|rruga|rr\.|rrethi|fshati|komuna|lagjja|zona|km[\s\-]|bashkia|str\.|kd\s)',
+                    nxt.lower().lstrip()):
                 out['vendor'] = t
                 break
 
-    # --- Data ---
-    for t, _, _ in texts:
-        m = DATE_RE.search(t)
-        if m:
-            d, mo, y = m.group(1), m.group(2), m.group(3)
-            y = '20' + y if len(y) == 2 else y
-            try:
-                if 1 <= int(d) <= 31 and 1 <= int(mo) <= 12:
-                    out['date'] = f"{y}-{int(mo):02d}-{int(d):02d}"
-                    break
-            except ValueError:
-                pass
+    # --- Data: ISO (2026-11-30) pari, pastë D/M/Y ---
+    m = ISO_DATE_RE.search(full)
+    if m:
+        y, mo, d = m.group(1), m.group(2), m.group(3)
+        try:
+            if 1 <= int(d) <= 31 and 1 <= int(mo) <= 12:
+                out['date'] = f"{y}-{int(mo):02d}-{int(d):02d}"
+        except ValueError:
+            pass
+    if out['date'] is None:
+        for t, _, _ in texts:
+            m = DATE_RE.search(t)
+            if m:
+                d, mo, y = m.group(1), m.group(2), m.group(3)
+                y = '20' + y if len(y) == 2 else y
+                try:
+                    if 1 <= int(d) <= 31 and 1 <= int(mo) <= 12:
+                        out['date'] = f"{y}-{int(mo):02d}-{int(d):02d}"
+                        break
+                except ValueError:
+                    pass
 
     # --- Numri i faturës / NUIS ---
-    m = INV_RE.search(full)
-    if m:
-        out['invoiceNo'] = m.group(1).strip(':/')
+    # Etiketë "numri i faturës" → vlera në të njëjtin ose rreshtat pasardhës
+    def _inv_from_label():
+        for i, (t, _, _) in enumerate(texts):
+            if not re.search(r'num\w*\s*i\s*fatur', t.lower()):
+                continue
+            for tt, _, _ in texts[i:i + 16]:
+                if DATE_RE.search(tt) or ISO_DATE_RE.search(tt):
+                    continue
+                for w in tt.split():
+                    w = w.strip('.,:;()')
+                    if re.fullmatch(r'(?=[A-Z0-9/\-]*\d)[A-Z0-9/\-]{2,20}', w, re.I):
+                        return w
+        return None
+    inv_lbl = _inv_from_label()
+    if inv_lbl:
+        out['invoiceNo'] = inv_lbl
+    else:
+        m = INV_RE.search(full)
+        if m:
+            out['invoiceNo'] = m.group(1).strip(':/')
     m = NUIS_RE.search(full.replace(' ', ''))
     if m:
         out['nuis'] = m.group(1)
@@ -108,6 +149,19 @@ def parse(lines):
             return _num(cands[-1])
         return None
 
+    # Faturë elektronike: "Totali per tu paguar" → vlera reale brenda 10 rreshtave
+    for i, (t, _, _) in enumerate(texts):
+        if 'tu paguar' in t.lower():
+            val = _money_in(t)
+            if val is None:
+                for j in range(i + 1, min(i + 11, len(texts))):
+                    val = _money_in(texts[j][0])
+                    if val is not None:
+                        break
+            if val:
+                out['total'] = val
+            break
+
     for i, (t, _, _) in enumerate(texts):
         tl = t.lower()
         val = _money_in(t)
@@ -120,6 +174,15 @@ def parse(lines):
         if any(w in tl for w in SUBTOTAL_W) and out['subtotal'] is None:
             out['subtotal'] = val
         elif any(w in tl for w in VAT_WORDS) and out['vat'] is None and 'total' not in tl.replace('totali', ''):
+            # grup etiketash ("Vlera e TVSH-së" → norma, baza, vlera): vlera e fundit
+            if 'vlera e tvsh' in tl:
+                lastv = None
+                for j in range(i + 1, min(i + 4, len(texts))):
+                    mv = _money_in(texts[j][0])
+                    if mv is not None:
+                        lastv = mv
+                if lastv is not None:
+                    val = lastv
             out['vat'] = val
             mr = re.search(r'(\d{1,2})\s*%', t)
             if mr:
@@ -137,6 +200,9 @@ def parse(lines):
         if cand:
             out['total'] = max(cand)
 
+    # Nëse nëntotali mungon: totali − TVSH
+    if out['subtotal'] is None and out['total'] and out['vat'] and out['vat'] < out['total']:
+        out['subtotal'] = round(out['total'] - out['vat'], 2)
     # Nëse TVSH-ja nuk u lexua drejtpërdrejt: totali − nëntotali
     if out['vat'] is None and out['total'] and out['subtotal'] and out['subtotal'] < out['total']:
         out['vat'] = round(out['total'] - out['subtotal'], 2)
@@ -197,7 +263,7 @@ def parse(lines):
 
     # Tabelë fature: emri -> (kod/njesi) -> sasi -> shuma e rreshtit (me TVSH)
     seq = [t for t, _, _ in texts]
-    qty_re = re.compile(r'^\d{1,2}[.,]\d{2}$')
+    qty_re = re.compile(r'^\d{1,3}[.,]\d{2}$')
     table = []
     qi = 0
     while qi < len(seq):
@@ -219,17 +285,37 @@ def parse(lines):
                         break
                     block.insert(0, w)
                     k -= 1
-                name = next((b for b in block if re.search(r'[A-Za-z\u00C0-\u024F]{3}', b)), '')
-                if name and _name_ok(name):
+                name = next((b for b in block if _name_ok(b)), '')
+                if name:
                     qty = _num(seq[qi].strip()) or 0
                     if qty > 0:
+                        price = monies[-1] / qty
+                        # çmimi i njësisë: vetëm kur sasi > 1 dhe shumë = sasi × çmim
+                        if qty > 1 and monies[0] and monies[0] > 0:
+                            for mv in monies[1:]:
+                                if abs(mv - qty * monies[0]) < 0.05:
+                                    price = monies[0]
+                                    break
                         table.append({'name': name.strip(' .:-'), 'qty': qty,
-                                      'price': round(monies[-1] / qty, 2)})
+                                      'price': round(price, 2)})
         qi += 1
     if table:
         out['items'] = table[:15]
 
-    for i, (t, _, _) in enumerate([] if table else texts):
+    # Rresht i vetëm (faturë elektronike): EMRI  sasi  çmim  ... (≥5 shuma)
+    if not out['items']:
+        row_re = re.compile(
+            r'^([A-Za-z\u00C0-\u024F][A-Za-z\u00C0-\u024F\s\.\/\-]{2,44}?)'
+            r'\s+(\d+(?:[.,]\d{2}))((?:\s+\d+(?:[.,]\d{2})){4,})$')
+        for t, _, _ in texts:
+            m = row_re.match(t.strip())
+            if m:
+                nm = m.group(1).strip(' .:-')
+                qy, pr = _num(m.group(2)), _num(m.group(3).split()[0])
+                if _name_ok(nm) and qy and pr and qy > 0 and pr > 0:
+                    out['items'].append({'name': nm, 'qty': qy, 'price': pr})
+
+    for i, (t, _, _) in enumerate([] if (table or out['items']) else texts):
         tl = t.lower()
         if any(w in tl for w in skip):
             continue
