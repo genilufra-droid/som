@@ -6094,13 +6094,13 @@ navigate('dashboard');
        tabela) — nuk fshihen më gjatë hyrjes; dërgohen nga sinkronizimi i radhës.
        pajisja e re/demo → zëvendësim i plotë si më parë. */
     const lokale = (typeof window.__somGjendja === 'function') ? window.__somGjendja() : null;
-    const isCloud = !!(lokle && lokale._cloud);
+    const isCloud = !!(lokale && lokale._cloud);
     function bashko(emri, renu) {
       const cloud = Array.isArray(renu) ? renu : [];
-      if (!isCloud || !Array.isArray(lokle[emri])) return cloud;
+      if (!isCloud || !Array.isArray(lokale[emri])) return cloud;
       const ids = {};
       cloud.forEach(r => { if (r && r.id) ids[r.id] = 1; });
-      return cloud.concat(lokle[emri].filter(r => r && r.id && !ids[r.id]));
+      return cloud.concat(lokale[emri].filter(r => r && r.id && !ids[r.id]));
     }
 
     const S = {
