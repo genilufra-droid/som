@@ -39,6 +39,16 @@ def _clean(t):
     return t.strip()
 
 
+def _money_list(t):
+    """Të gjitha vlerat monetare në tekst, të renditura (p.sh. rreshti i totaleve)."""
+    cands = re.findall(
+        r'\b\d{1,3}(?: \d{3})+[.,]\d{1,2}\b'
+        r'|\b\d{1,3}(?:[.,]\d{3})+[.,]\d{1,2}\b'
+        r'|\b\d{1,3}(?:[.,]\d{3})+\b'
+        r'|\d+[.,]\d{2}\b', t)
+    return [v for v in (_num(c) for c in cands) if v is not None]
+
+
 # ---------- Parser ----------
 # fjalë kyçe shqip + holandisht + anglisht (fatura reale vijnë në të gjitha)
 TOTAL_WORDS = ['totali', 'total', 'totaal', 'shuma', 'gjithsej', 'te betalen', 'paguar',
@@ -70,17 +80,35 @@ def parse(lines):
 
     # --- Furnitori: rreshti i parë që duket emër firmë (jo etiketë/titull) ---
     _VENDOR_LABELS = ('shites', 'shitës', 'shitesi', 'bleresi', 'blerësi', 'seller', 'buyer')
+    _VENDOR_BAD = re.compile(
+        r'^(rr\.?\s|rr\.?$|rruga|adresa|str\.?\s|str\.?$|rrethi|komuna|fshati|'
+        r'lagjja|zona\s|bashkia|ap\.\s*\d|p\.\s*\d|shk\.\s*\d|tiran[ëe]\b|'
+        r'tel\.?[\s\d]|telefon|fax|www\.|https?://|[\w.+-]+@)'
+        r'|\b(vlefta|vlera|sasia|çmimi|cmimi|njesia|njësia|pershkrimi)\b')
     def _vendor_ok(t):
         tl = t.lower().strip()
-        return (bool(re.search(r'[A-Za-z]{3}', t)) and not DATE_RE.search(t)
-                and not any(w in tl for w in TOTAL_WORDS)
+        if not (bool(re.search(r'[A-Za-z]{3}', t)) and not DATE_RE.search(t)
+                and not any(w in tl for w in TOTAL_WORDS + VAT_WORDS)
                 and len(t) <= 60 and ':' not in t
                 and 'fatur' not in tl and 'invoice' not in tl
-                and tl not in _VENDOR_LABELS)
-    for t, s, b in texts[:4]:
-        if _vendor_ok(t):
+                and tl not in _VENDOR_LABELS):
+            return False
+        return not _VENDOR_BAD.search(tl)
+    # Emër firmë me shërbim ligjor (SHPK etj.) — sinjali më i fortë, kërkohet i pari.
+    # Kufizohet te fillimi i dokumentit (seksioni i bankave është në fund — jo furnitor).
+    for t, s, b in texts[:25]:
+        tl = t.lower()
+        if 'bank' in tl or 'banka' in tl:
+            continue
+        if _vendor_ok(t) and re.search(
+                r'\b(SHPK|SH\.P\.K|SH\.PK|SH\.A|LLC|L\.L\.C|LTD|PLC|DOO|GMBH|INC)\b', t, re.I):
             out['vendor'] = t
             break
+    if not out['vendor']:
+        for t, s, b in texts[:4]:
+            if _vendor_ok(t):
+                out['vendor'] = t
+                break
     # Emri i shitësit pasohet nga rreshti i adresës (jo etiketë me ":")
     if not out['vendor']:
         for i in range(len(texts) - 1):
@@ -222,6 +250,23 @@ def parse(lines):
             out['subtotal'] = vals[1]
             out['vat'] = vals[2]
             out['total'] = vals[3]
+
+    # Rresht totalesh me 3 kolona (pa TVSH | TVSH | me TVSH),
+    # p.sh. Financa 5.0: "Totali në LEK 356,750 71,350 428,100"
+    if out['subtotal'] is None and out['vat'] is None:
+        for i, (t, _, _) in enumerate(texts):
+            if not any(w in t.lower() for w in TOTAL_WORDS):
+                continue
+            mons = _money_list(t)
+            k = i + 1
+            while len(mons) < 3 and k < min(i + 3, len(texts)):
+                mons += _money_list(texts[k][0])
+                k += 1
+            if len(mons) >= 3:
+                a, b, c = mons[-3], mons[-2], mons[-1]
+                if c > a > 0 and abs(a + b - c) < 0.5:
+                    out['subtotal'], out['vat'], out['total'] = a, b, c
+                    break
 
     # Nëse s'u gjet: merr vlerën monetare më të madhe në gjysmën e poshtme të dokumentit
     if out['total'] is None:
@@ -383,6 +428,31 @@ def parse(lines):
                         continue
             i += 1
 
+    # Rresht i vetëm me numër rendor: "1 Sherbime F5 1 356,750 356,750 71,350 428,100"
+    # (Nr | Emri | Sasi | Çmimi | pa TVSH | TVSH | me TVSH)
+    if not out['items']:
+        for t, _, _ in texts:
+            m = re.match(r'^\d{1,2}\s+([A-Za-z\u00C0-\u024F][A-Za-z\u00C0-\u024F\d\s\.\/\-]{2,44}?)'
+                         r'\s+(\d+(?:[.,]\d{1,3})?)\s+(\d[\d\s.,]*)$', t.strip())
+            if not m:
+                continue
+            nm, qy = m.group(1).strip(' .:-'), _num(m.group(2))
+            mons = _money_list(m.group(3))
+            if not (qy and qy > 0 and mons and _name_ok(nm)):
+                continue
+            price = mons[0]
+            if qy > 1:
+                found = None
+                for mv in mons:
+                    for ln in mons:
+                        if mv != ln and abs(ln - qy * mv) < 0.05:
+                            found = mv
+                            break
+                    if found:
+                        break
+                price = found or mons[0]
+            out['items'].append({'name': nm, 'qty': qy, 'price': round(price, 2)})
+
     for i, (t, _, _) in enumerate([] if (table or out['items']) else texts):
         tl = t.lower()
         if any(w in tl for w in skip):
@@ -397,7 +467,7 @@ def parse(lines):
         if m:
             name = m.group(1).strip(' .:-')
             val  = _num(m.group(2))
-            if val and 0 < val < 100000 and len(name) > 2:
+            if _name_ok(name) and val and 0 < val < 100000:
                 out['items'].append({'name': name, 'qty': 1, 'price': val})
         else:
             # rresht emri, numri në rreshtin tjetër
