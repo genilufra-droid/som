@@ -356,7 +356,16 @@ def parse(lines):
             if re.fullmatch(r'\d{1,2}', t):
                 nm = texts[i + 1][0].strip()
                 if _name_ok(nm):
-                    qty, price, j = None, None, i + 2
+                    unit, j = None, i + 2
+                    # kolona NJËSIA: rresht tekst pa shifra pas emrit (p.sh. "përdorim")
+                    if j < len(texts):
+                        w0 = texts[j][0].strip()
+                        if (2 <= len(w0) <= 20 and not any(c.isdigit() for c in w0)
+                                and _money_in(w0) is None
+                                and re.search(r'[A-Za-zÀ-ÿ]{3}', w0)):
+                            unit = w0
+                            j += 1
+                    qty, price = None, None
                     while j < min(i + 6, len(texts)):
                         w = texts[j][0].strip()
                         if qty is None and re.fullmatch(r'\d{1,3}', w):
@@ -368,7 +377,8 @@ def parse(lines):
                                 break
                         j += 1
                     if qty and price:
-                        out['items'].append({'name': nm.strip(' .:-'), 'qty': qty, 'price': price})
+                        out['items'].append({'name': nm.strip(' .:-'), 'qty': qty,
+                                             'unit': unit, 'price': price})
                         i = j
                         continue
             i += 1

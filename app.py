@@ -8,7 +8,9 @@ Rrugët:
 """
 import json
 import base64
+import os
 import traceback
+import urllib.request
 
 from flask import Flask, request, jsonify, Response
 
@@ -103,6 +105,124 @@ def _score(d):
     return n
 
 
+# --- Kuptim inteligjent i faturave (Gemini) --------------------------------
+# Aktivizohet VETËM kur leximi lokal nuk e kupton dokumentin (score < 8).
+# Çelësi ruan si env var sekret në Vercel (GEMINI_API_KEY), kurrë në kod.
+AI_PROMPT = (
+    "You are an expert invoice and receipt data extractor for an Albanian accounting app. "
+    "Understand ANY document format, language (Albanian, English, Dutch, ...), layout, "
+    "and writing — printed or handwritten. Identify the SEMANTIC columns even when headers "
+    "are missing, abbreviated, or unconventional: the quantity column (sasi), the "
+    "unit-of-measure column (njesia: cop, kg, g, ltri, ore, perdorim, muaj, ...), the "
+    "unit-price column (cim per njesi), and the line-amount column. "
+    "Return ONLY a JSON object with exactly these keys:\n"
+    "{\n"
+    ' "vendor": string|null,      // seller/shop/company; for a personal slip use the document title (e.g. "FLETE-DALJE")\n'
+    ' "date": string|null,        // YYYY-MM-DD; 2-digit years: <70 -> 20xx, else 19xx\n'
+    ' "invoiceNo": string|null,   // e.g. "3449/2026"\n'
+    ' "nuis": string|null,        // NIPT/NUS tax id\n'
+    ' "total": number|null,       // grand total incl. tax\n'
+    ' "subtotal": number|null,    // total excl. tax\n'
+    ' "vat": number|null,         // tax amount\n'
+    ' "vat_rate": number|null,    // percent, e.g. 20\n'
+    ' "liter": number|null,       // fuel liters if any\n'
+    ' "pricePerL": number|null,   // fuel price per liter if any\n'
+    ' "plate": string|null,       // vehicle plate if present\n'
+    ' "items": [{"name": string, "qty": number|null, "unit": string|null, "price": number|null}]\n'
+    "}\n"
+    "Rules: never invent values that are absent (use null); numbers are JSON numbers "
+    'with "." as decimal separator; item "price" is PER-UNIT price (if only a line total '
+    "is shown and qty > 1, compute price = total / qty); qty = 1 when a single service/unit "
+    "is implied but no quantity is printed; keep items in document order; raw JSON only, no markdown."
+)
+
+
+def _ai_f(v):
+    """Kthen numër nga çdo formë (20, '20', '20%', '1.234,56'), ose None."""
+    from ocr_engine import _num
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    s = str(v).strip().replace('%', '').replace(' ', '')
+    if not s:
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return _num(s)
+
+
+def _ai_normalize(d):
+    """JSON-i i Gemini -> i njëjti strukturë si parse() lokalja."""
+    if not isinstance(d, dict):
+        return None
+    out = {'vendor': None, 'date': None, 'total': None, 'subtotal': None, 'vat': None,
+           'vat_rate': None, 'liter': None, 'pricePerL': None, 'plate': None,
+           'invoiceNo': None, 'nuis': None, 'items': []}
+    for k in ('vendor', 'date', 'invoiceNo', 'nuis', 'plate'):
+        v = d.get(k)
+        if v not in (None, ''):
+            out[k] = str(v).strip()
+    for k in ('total', 'subtotal', 'vat', 'vat_rate', 'liter', 'pricePerL'):
+        out[k] = _ai_f(d.get(k))
+    for it in (d.get('items') or []):
+        if not isinstance(it, dict):
+            continue
+        nm = str(it.get('name') or '').strip()
+        if not nm or len(nm) > 120:
+            continue
+        unit = it.get('unit')
+        out['items'].append({
+            'name': nm,
+            'qty': _ai_f(it.get('qty')),
+            'unit': str(unit).strip() if unit not in (None, '') else None,
+            'price': _ai_f(it.get('price')),
+        })
+    out['items'] = out['items'][:20]
+    return out
+
+
+def _ai_parse(kind, text=None, images=None):
+    """Thirrje Gemini për kuptim fature. Kthen dict ose None (dështim -> lokalja)."""
+    key = (os.environ.get('GEMINI_API_KEY') or '').strip()
+    if not key:
+        return None
+    model = (os.environ.get('GEMINI_MODEL') or 'gemini-2.5-flash').strip()
+    hint = ('DOKUMENT: kupon karburanti (fuel receipt).' if kind == 'fuel'
+            else 'DOKUMENT: fature blerjeje / kupon (invoice / purchase receipt).')
+    parts = []
+    if text:
+        parts.append({'text': hint + '\n\nTEKSTI I DOKUMENTIT:\n' + text})
+    else:
+        for im in (images or [])[:3]:
+            mime = 'image/png' if im.startswith(b'\x89PNG') else 'image/jpeg'
+            parts.append({'inline_data': {'mime_type': mime,
+                                          'data': base64.b64encode(im).decode('ascii')}})
+        parts.append({'text': hint})
+    if not parts:
+        return None
+    body = {
+        'system_instruction': {'parts': [{'text': AI_PROMPT}]},
+        'contents': [{'parts': parts}],
+        'generationConfig': {'response_mime_type': 'application/json', 'temperature': 0},
+    }
+    url = ('https://generativelanguage.googleapis.com/v1beta/models/'
+           + model + ':generateContent?key=' + key)
+    req = urllib.request.Request(url, data=json.dumps(body).encode('utf-8'),
+                                 headers={'Content-Type': 'application/json'})
+    try:
+        with urllib.request.urlopen(req, timeout=40) as r:
+            resp = json.loads(r.read().decode('utf-8'))
+        txt = resp['candidates'][0]['content']['parts'][0]['text'].strip()
+        if txt.startswith('```'):
+            txt = txt.strip('`').split('\n', 1)[-1].rsplit('```', 1)[0].strip()
+        return _ai_normalize(json.loads(txt))
+    except Exception:
+        traceback.print_exc()
+        return None
+
+
 @app.route('/api/ocr', methods=['POST', 'OPTIONS'])
 def ocr():
     if request.method == 'OPTIONS':
@@ -115,10 +235,13 @@ def ocr():
             return _json({'ok': False, 'error': 'Nuk u gjet imazhi'}, 400)
 
         lines = []
+        page_imgs = []
         for page_img in _rasterize(img):
+            page_imgs.append(page_img)
             result, _ = get_ocr()(page_img)
             lines.extend((t, float(s), b) for b, t, s in (result or []))
         data = parse_receipt(lines)
+        ai_text, ai_imgs = None, None
         # PDF me tekst të brendshëm: provo edhe atë dhe zgjidh leximin më të saktin
         if img.startswith(b'%PDF'):
             tlines = _pdf_text_lines(img)
@@ -126,6 +249,18 @@ def ocr():
                 d2 = parse_receipt(tlines)
                 if _score(d2) > _score(data):
                     data = d2
+                ai_text = '\n'.join(t for t, _, _ in tlines)
+            else:
+                ai_imgs = page_imgs
+        else:
+            ai_imgs = page_imgs
+        # Kuptim inteligjent (Gemini): vetëm kur lokalja nuk e kupton dokumentin
+        if _score(data) < 8:
+            ai = _ai_parse(kind, text=ai_text, images=ai_imgs)
+            if ai and _score(ai) > _score(data):
+                ai['kind'] = kind
+                ai['ai'] = True
+                data = ai
         data['kind'] = kind
         data['ok'] = True
         return _json(data)
