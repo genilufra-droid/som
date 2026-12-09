@@ -58,7 +58,7 @@ SUBTOTAL_W = ['nentotali', 'nëntotali', 'subtotal', 'subtotaal', 'neto', 'netto
               'total pa tvsh', 'totali pa tvsh', 'pa tvsh']
 DATE_RE     = re.compile(r'(?<!\d)(\d{1,2})[./\-](\d{1,2})[./\-](\d{2,4})')
 ISO_DATE_RE = re.compile(r'\b(\d{4})-(\d{2})-(\d{2})\b')
-LITERS_RE   = re.compile(r'(\d{1,3}(?:[.,]\d{1,3})?)\s*(?:l|lt|litra|ltr)\b', re.I)
+LITERS_RE   = re.compile(r'(?<![A-Za-z0-9])(\d{1,3}(?:[.,]\d{1,3})?)\s*(?:l|lt|litra|ltr)\b', re.I)
 PLATE_RE    = re.compile(r'\b([A-Z]{2}[- ]?\d{2,4}[- ]?[A-Z]{1,3})\b')
 INV_RE      = re.compile(r'(?:fatura?|invoice|kupon|fiskale|num[eë]?ri)\b[^\d]{0,12}(?:nr\.?|no\.?|#)?\s*[:#]?\s*([A-Z0-9]*\d[A-Z0-9/\-]{0,19})', re.I)
 NUIS_RE     = re.compile(r'\b([A-Z]\d{8}[A-Z0-9])\b')
@@ -94,6 +94,22 @@ def parse(lines):
                 and tl not in _VENDOR_LABELS):
             return False
         return not _VENDOR_BAD.search(tl)
+    # Etiketë e drejtpërdrejtë: "Emri i Shitesit: VINA PACK SHPK" (Financa 5.0)
+    if not out['vendor']:
+        for i, (t, _, _) in enumerate(texts):
+            m = re.match(r'^\s*emri\s*i\s*shit[eë]s\w*\s*:?\s*(.*)$', t, re.I)
+            if not m:
+                continue
+            cand = re.sub(r'\s*["“”«»]\s*', ' ', m.group(1)).strip(' :,-')
+            if not cand:
+                for tt, _, _ in texts[i + 1:i + 4]:
+                    if tt.rstrip().endswith(':'):   # etiketë tjetër (Adresa:, Telefoni:)
+                        continue
+                    cand = tt.strip()
+                    break
+            if cand and _vendor_ok(cand):
+                out['vendor'] = cand
+                break
     # Emër firmë me shërbim ligjor (SHPK etj.) — sinjali më i fortë, kërkohet i pari.
     # Kufizohet te fillimi i dokumentit (seksioni i bankave është në fund — jo furnitor).
     for t, s, b in texts[:25]:
@@ -160,7 +176,9 @@ def parse(lines):
     # Etiketë "numri i faturës" → vlera në të njëjtin ose rreshtat pasardhës
     def _inv_from_label():
         for i, (t, _, _) in enumerate(texts):
-            if not re.search(r'num\w*\s*i\s*fatur', t.lower()):
+            tl = t.lower()
+            if not (re.search(r'num\w*\s*i\s*fatur', tl)
+                    or re.match(r'^\s*nr\.?\s*fatur\w*', tl)):   # "Nr. Fature" (Financa 5.0)
                 continue
             for tt, _, _ in texts[i:i + 16]:
                 if DATE_RE.search(tt) or ISO_DATE_RE.search(tt):
@@ -259,14 +277,19 @@ def parse(lines):
                 continue
             mons = _money_list(t)
             k = i + 1
-            while len(mons) < 3 and k < min(i + 3, len(texts)):
+            # vlerat mund të jenë në kuti të veçanta (skanim): "TOTALI Leke" → 3 rreshta
+            while len(mons) < 6 and k < min(i + 6, len(texts)):
                 mons += _money_list(texts[k][0])
                 k += 1
-            if len(mons) >= 3:
-                a, b, c = mons[-3], mons[-2], mons[-1]
+            found = False
+            for j in range(len(mons) - 3, -1, -1):
+                a, b, c = mons[j], mons[j + 1], mons[j + 2]
                 if c > a > 0 and abs(a + b - c) < 0.5:
                     out['subtotal'], out['vat'], out['total'] = a, b, c
+                    found = True
                     break
+            if found:
+                break
 
     # Nëse s'u gjet: merr vlerën monetare më të madhe në gjysmën e poshtme të dokumentit
     if out['total'] is None:
@@ -452,6 +475,41 @@ def parse(lines):
                         break
                 price = found or mons[0]
             out['items'].append({'name': nm, 'qty': qy, 'price': round(price, 2)})
+
+    # Rresht tabele me kuti të veçanta (Financa 5.0 e skanuar):
+    # [emri] [njësia] [sasia] [çmimi] [pa TVSH] [TVSH] [me TVSH]
+    # p.sh. "FILM DORE 2.5 KG | RL | 120 | 541.6667 | 65,000 | 13,000 | 78,000"
+    if not out['items']:
+        def _numline(t):
+            return re.fullmatch(r'[\d\s.,]+', t.strip()) is not None
+        i = 0
+        while i < len(texts) - 2:
+            a, b, c = (_money_in(texts[i + k][0]) for k in range(3))
+            if not (a and b and c and all(_numline(texts[i + k][0]) for k in range(3))
+                    and c > a > 0 and abs(a + b - c) < 0.5):
+                i += 1
+                continue
+            j, price, qty, unit = i - 1, None, None, None
+            if j >= 0 and _numline(texts[j][0]):
+                price = _num(texts[j][0]); j -= 1
+            if j >= 0 and re.fullmatch(r'\d{1,3}(?:[.,]\d{1,3})?', texts[j][0].strip()):
+                qty = _num(texts[j][0]); j -= 1
+            if j >= 0:
+                w = texts[j][0].strip()
+                if (1 <= len(w) <= 8 and not any(c.isdigit() for c in w)
+                        and re.fullmatch(r'[A-Za-zÀ-ÿ./]+', w)
+                        and not any(x in w.lower() for x in TOTAL_WORDS + VAT_WORDS)):
+                    unit = w; j -= 1
+            name = texts[j][0].strip() if j >= 0 else ''
+            if _name_ok(name):
+                if qty is None and price is not None and abs(price - a) < 0.5:
+                    qty = 1.0
+                if qty and qty > 0:
+                    if price is None or abs(qty * price - a) > 0.5:
+                        price = a / qty
+                    out['items'].append({'name': name.strip(' .:-'), 'qty': qty,
+                                         'unit': unit, 'price': round(price, 4)})
+            i += 3
 
     for i, (t, _, _) in enumerate([] if (table or out['items']) else texts):
         tl = t.lower()
