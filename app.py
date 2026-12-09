@@ -15,7 +15,7 @@ import urllib.request
 from flask import Flask, request, jsonify, Response
 
 from rapidocr_onnxruntime import RapidOCR
-from ocr_engine import parse as parse_receipt
+from ocr_engine import parse as parse_receipt, resplit as resplit_lines
 from python_pdf import build_pdf
 
 app = Flask(__name__)
@@ -238,8 +238,10 @@ def ocr():
         page_imgs = []
         for page_img in _rasterize(img):
             page_imgs.append(page_img)
-            result, _ = get_ocr()(page_img)
-            lines.extend((t, float(s), b) for b, t, s in (result or []))
+            ocr = get_ocr()
+            result, _ = ocr(page_img)
+            page_lines = [(t, float(s), b) for b, t, s in (result or [])]
+            lines.extend(resplit_lines(page_img, page_lines, ocr))
         data = parse_receipt(lines)
         ai_text, ai_imgs = None, None
         # PDF me tekst të brendshëm: provo edhe atë dhe zgjidh leximin më të saktin
@@ -247,7 +249,7 @@ def ocr():
             tlines = _pdf_text_lines(img)
             if tlines:
                 d2 = parse_receipt(tlines)
-                if _score(d2) > _score(data):
+                if _score(d2) >= _score(data):   # teksti i PDF-it është i saktë: barazim → ai fiton
                     data = d2
                 ai_text = '\n'.join(t for t, _, _ in tlines)
             else:

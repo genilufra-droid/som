@@ -5,6 +5,7 @@ OCR i vërtetë për SOM — lexon kupon/faturë nga foto dhe kthen të dhëna t
 Përdor RapidOCR (ONNX, offline) + parser heuristic shqip/anglisht.
 """
 import io, re, json, base64
+import numpy as np
 from rapidocr_onnxruntime import RapidOCR
 
 _engine = None
@@ -358,7 +359,8 @@ def parse(lines):
             return False
         if DATE_RE.search(s) or NUIS_RE.search(s.replace(' ', '')):
             return False
-        if _money_in(s) is not None:
+        # përmasat e artikullit ("15.5 X 0.80") nuk janë çmim
+        if _money_in(re.sub(r'\d+(?:[.,]\d+)?\s*[xX×]\s*\d+(?:[.,]\d+)?', ' ', s)) is not None:
             return False
         return True
 
@@ -546,10 +548,197 @@ def parse(lines):
     return out
 
 
+# ---------- Rikthim i hapësirave mes fjalëve (skanime) ----------
+# OCR-i i skanimeve shpesh i ngjit fjalët ("FILMDORE2.5KG"). Çdo rresht pritet në
+# segmente aty ku ka boshllëk boje, çdo segment njihet veçmas dhe hapësirat shtohen
+# vetëm nëse shkronjat e lexuara janë të njëjta me leximin origjinal — pra ndryshohen
+# vetëm hapësirat, kurrë shkronjat.
+_RS_QUOTES = ('"', "'", '“', '”', '«', '»')
+_RS_CLOSE  = '.,:;!?)]}%/'
+_RS_KW = TOTAL_WORDS + VAT_WORDS + SUBTOTAL_W + [
+    'fature', 'faturë', 'invoice', 'kupon', 'fiskal', 'shitesit', 'shitësit', 'bleresit',
+    'blerësit', 'njesia', 'njësia', 'sasia', 'cmimi', 'çmimi', 'pageses', 'pagesës',
+    'data', 'nr.', 'operatorit', 'transportuesit', 'identifikimit', 'adresa', 'telefoni',
+    'emri', 'kodi', 'targa', 'ora', 'banke', 'furnizimit', 'kontrates', 'kontratës',
+    'pershkrimi', 'përshkrimi', 'mallit', 'vlefta', 'vlera', 'pa tvsh', 'me tvsh']
+
+
+def _rs_clean_crop(gray, thr=170):
+    """Fshin vijat e tabelës: rreshtat me shumë bojë dhe vijat vertikale të holla në skaj."""
+    h, w = gray.shape
+    dark = gray < thr
+    soft = gray < 205
+    kill = np.zeros(w, bool)
+    x = 0                                    # nga e majta: ishull i hollë (<=3 px) me boshllëk pas
+    while x < min(6, w) and not soft[:, x].any():
+        x += 1
+    if x <= 2:
+        e = x
+        while e < min(6, w) and soft[:, e].any():
+            e += 1
+        if e - x <= 3 and e + 1 < w and not soft[:, e:e + 2].any():
+            kill[x:e] = True
+    x = w - 1                                # nga e djathta
+    while x >= max(0, w - 7) and not soft[:, x].any():
+        x -= 1
+    if x >= w - 3:
+        e = x
+        while e >= max(0, w - 7) and soft[:, e].any():
+            e -= 1
+        if x - e <= 3 and e - 1 >= 0 and not soft[:, e - 1:e + 1].any():
+            kill[e + 1:x + 1] = True
+    rows = dark.sum(axis=1) > 0.6 * w
+    if rows.any() or kill.any():
+        gray = gray.copy()
+        gray[rows, :] = 255
+        gray[:, kill] = 255
+    return gray
+
+
+def _rs_segments(gray, thr=170, ratio=0.18, mult=2.2):
+    """Segmentet (x0, x1) të një rreshti: prerje aty ku boshllëku i bojës është i gjerë."""
+    dark = gray < thr
+    h, w = dark.shape
+    if h < 8 or w < 8:
+        return None
+    rows = dark.sum(axis=1)
+    keep = rows <= 0.6 * w
+    if int(keep.sum()) < 4:
+        return None
+    ink = dark[keep].sum(axis=0)
+    gaps, run = [], 0
+    for x in range(w):
+        if ink[x] == 0:
+            run += 1
+        elif run:
+            gaps.append((x - run, run)); run = 0
+    if run:
+        gaps.append((w - run, run))
+    inner = [g for g in gaps if g[0] > 0 and g[0] + g[1] < w]
+    if len(inner) < 2:
+        return None
+    lens = sorted(g[1] for g in inner)
+    med = lens[len(lens) // 2]
+    lim = max(4.0, ratio * h, mult * med)   # boshllëk fjalësh ≫ boshllëk shkronjash
+    cuts = [g for g in inner if g[1] >= lim]
+    if not cuts:
+        return None
+    edges = [0]
+    for g0, gl in cuts:
+        edges += [g0, g0 + gl]
+    edges.append(w)
+    return [(edges[i], edges[i + 1]) for i in range(0, len(edges), 2)]
+
+
+def _rs_merge(t, segs):
+    """Teksti origjinal + segmentet -> teksti me hapësira shtesë, ose (None, arsyeja)."""
+    orig = re.sub(r'\s+', '', t)
+    pieces, pos = [], 0
+    for s, _c in segs:
+        n = len(re.sub(r'\s+', '', s))
+        pieces.append(orig[pos:pos + n]); pos += n
+    if pos != len(orig):
+        return None, 'gjatësi'
+    for p, (s, _c) in zip(pieces, segs):
+        if p.lower() != re.sub(r'\s+', '', s).lower():
+            return None, 'shkronja'
+    n = len(pieces)
+    sp = [True] * (n - 1)
+    lone = 0
+    for i, p in enumerate(pieces):
+        if i > 0:
+            q = pieces[i - 1]
+            if p[:1] in _RS_CLOSE or q[-1:] in '([{' or (q[-1:].isdigit() and p[:1].isdigit()):
+                sp[i - 1] = False                 # shenja ngjitet / numrat nuk ndahen
+        if p in _RS_QUOTES:
+            if lone % 2 == 0:                     # thonjëz hapëse → ngjitet me fjalën pas
+                if i < n - 1:
+                    sp[i] = False
+            elif i > 0:                           # thonjëz mbyllëse → ngjitet me fjalën para
+                sp[i - 1] = False
+            lone += 1
+    bounds, cum = set(), 0
+    for i, p in enumerate(pieces[:-1]):
+        cum += len(p)
+        if sp[i]:
+            bounds.add(cum)
+    out, k, last_sp = [], 0, True
+    for ch in t:
+        if ch.isspace():
+            if not last_sp:
+                out.append(' '); last_sp = True
+            continue
+        out.append(ch); k += 1; last_sp = False
+        if k in bounds:
+            out.append(' '); last_sp = True
+    return ''.join(out).strip(), None
+
+
+def resplit(page_img, lines, ocr=None):
+    """Shton hapësirat që mungojnë mes fjalëve të ngjitura nga OCR (skanime).
+    lines = [(tekst, score, box), ...]; kthen listën e re (të njëjtat kuti e score)."""
+    try:
+        eng = ocr or engine()
+        bgr = eng.load_img(page_img)
+        if bgr.ndim != 3:
+            return lines
+        H, W = bgr.shape[:2]
+        jobs, meta = [], []
+        for idx, (t, s, b) in enumerate(lines):
+            if len(jobs) > 400:
+                break
+            if not t or len(t.strip()) < 3 or not b:
+                continue
+            if not re.search(r'[A-Za-zÀ-ÿ]', t):
+                continue                          # rresht vetëm me numra: s'ka ç'të ndahet
+            xs = [p[0] for p in b]; ys = [p[1] for p in b]
+            x0, x1 = max(0, int(min(xs))), min(W, int(max(xs)) + 1)
+            y0, y1 = max(0, int(min(ys))), min(H, int(max(ys)) + 1)
+            if x1 - x0 < 8 or y1 - y0 < 8:
+                continue
+            gray = _rs_clean_crop(bgr[y0:y1, x0:x1].mean(axis=2).astype(np.uint8))
+            segs = _rs_segments(gray)
+            if not segs or len(segs) < 2:
+                continue
+            h = y1 - y0
+            px, py = max(2, int(round(0.10 * h))), max(2, int(round(0.15 * h)))
+            seg_bgr = np.repeat(gray[:, :, None], 3, axis=2)[:, :, ::-1]
+            for (a, c) in segs:
+                if c - a < 1:
+                    continue
+                crop = np.full((h + 2 * py, c - a + 2 * px, 3), 255, np.uint8)
+                crop[py:py + h, px:px + (c - a)] = seg_bgr[:, a:c]
+                jobs.append(np.ascontiguousarray(crop))
+            meta.append((idx, len(segs)))
+        if not jobs:
+            return lines
+        rec, _ = eng.text_rec(jobs)
+        out, k = list(lines), 0
+        for idx, n in meta:
+            segs = rec[k:k + n]; k += n
+            t, s, b = lines[idx]
+            if any(not x[0].strip() for x in segs):
+                continue
+            alnum = [float(c) for (x, c) in segs if re.search(r'[A-Za-z0-9]', x)]
+            if alnum and min(alnum) < 0.60:
+                continue
+            new, _why = _rs_merge(t, segs)
+            if not new or new == t.strip():
+                continue
+            lo, ln = t.lower(), new.lower()
+            if any(kw in lo and kw not in ln for kw in _RS_KW):
+                continue                          # mos prish fjalët kyçe të parser-it
+            out[idx] = (new, s, b)
+        return out
+    except Exception:
+        return lines
+
+
 def process(image_bytes, kind='purchase'):
     """kind: 'purchase' | 'fuel'"""
     result, _ = engine()(image_bytes)
     lines = [(t, float(s), b) for b, t, s in (result or [])]
+    lines = resplit(image_bytes, lines)
     data = parse(lines)
     data['kind'] = kind
     return data
