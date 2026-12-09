@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>SOM — Sistemi i Operacioneve dhe Menaxhimit (Prototip)</title>
+<title>SOM — Sistemi i Operacioneve dhe Menaxhimit</title>
 <style>
   * { margin:0; padding:0; box-sizing:border-box; }
   :root {
@@ -244,12 +244,11 @@
     <div class="logo">
       <div class="t">OPS</div>
       <div class="s">Sistemi i Operacioneve dhe Menaxhimit</div>
-      <span class="proto-tag" id="som-tag">SOM v11</span>
+      <span class="proto-tag" id="som-tag" style="display:none"></span>
     </div>
     <nav class="nav" id="nav"></nav>
     <div class="side-foot">
       <div id="side-user"></div>
-      <button id="som-reset" onclick="resetDemo()">↺ Rikthe të dhënat demo</button>
     </div>
   </aside>
 
@@ -282,7 +281,7 @@
     <div class="gsearch"><input id="gsearch" type="text" placeholder="🔍 Kërko kudo…  (Ctrl+K)" autocomplete="off"
       oninput="globalSearch(this.value)" onfocus="globalSearch(this.value)" onkeydown="if(event.key==='Escape')closeGlobalSearch()">
       <div id="gsearch-res"></div></div>
-    <div class="content"><div class="print-head"><b id="ph-company">SHA. Ndërtimi</b><span id="ph-title"></span><span id="ph-meta"></span></div><div id="view"></div></div>
+    <div class="content"><div class="print-head"><b id="ph-company">SOM</b><span id="ph-title"></span><span id="ph-meta"></span></div><div id="view"></div></div>
   </div>
 </div>
 
@@ -546,7 +545,7 @@ ${merges.length ? `<mergeCells>${merges.map(m => `<mergeCell ref="${m}"/>`).join
 
   /* ---------------- 1. HTML për shtyp (A4) ---------------- */
   function toHTML(ctx) {
-    const c = ctx.company || { name: 'SHA. Ndërtimi', nui: 'L81234567A', addr: 'Rr. Dritan Hoxha 21, Tiranë' };
+    const c = ctx.company || { name: 'SOM', nui: '', addr: '' };
     const meta = (ctx.meta || []).map(([k, v]) => `<div class="m"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('');
 
     const sections = (ctx.sections || []).map(sec => {
@@ -690,7 +689,7 @@ ${merges.length ? `<mergeCells>${merges.map(m => `<mergeCell ref="${m}"/>`).join
   function xlsx(ctx) {
     const rows = [];
     const W = [];
-    rows.push([{ v: (ctx.company?.name || 'SHA. Ndërtimi'), b: true, sz: 12 }, { v: '' }, { v: '' }, { v: '' }]);
+    rows.push([{ v: (ctx.company?.name || 'SOM'), b: true, sz: 12 }, { v: '' }, { v: '' }, { v: '' }]);
     rows.push([{ v: ctx.title, b: true, sz: 15, color: '#2b62d9' }]);
     if (ctx.subtitle) rows.push([{ v: ctx.subtitle, color: '#667085' }]);
     rows.push([{ v: 'Dokumenti', b: true }, { v: ctx.docId || '' }, { v: 'Gjeneruar', b: true }, { v: ctx.stamp || new Date().toLocaleString('sq-AL') }]);
@@ -862,7 +861,7 @@ ${merges.length ? `<mergeCells>${merges.map(m => `<mergeCell ref="${m}"/>`).join
    ============================================================ */
 (function () {
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const DEFAULT_CO = { name: 'SHA. Ndërtimi', nui: 'L81234567A', addr: 'Rr. Dritan Hoxha 21, Tiranë' };
+  const DEFAULT_CO = { name: 'SOM', nui: '', addr: '' };
   const company = () => {
     const c = (typeof S !== 'undefined' && S.settings && S.settings.company) || {};
     return { name: c.name || DEFAULT_CO.name, nui: c.nui || DEFAULT_CO.nui, addr: c.addr || DEFAULT_CO.addr };
@@ -3608,140 +3607,17 @@ const icon = (n, s=18) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" f
 
 // ---------------- Seed data ----------------
 function seedData() {
-  const users = [
-    { id:'u1',  name:'Elira Hoxha',    role:'coordinator', dept:'Administratë', tech:false },
-    { id:'u2',  name:'Arben Krasniqi', role:'manager',     dept:'Operacione',   tech:false },
-    { id:'u3',  name:'Petrit Berisha', role:'manager',     dept:'Mirëmbajtje',  tech:false },
-    { id:'u4',  name:'Sokol Gashi',    role:'employee',    dept:'Operacione',   tech:false },
-    { id:'u5',  name:'Amar Hysa',      role:'employee',    dept:'Operacione',   tech:false },
-    { id:'u6',  name:'Jeta Morina',    role:'employee',    dept:'Administratë', tech:false },
-    { id:'u7',  name:'Pranvera Bekteshi', role:'employee', dept:'Operacione',   tech:false },
-    { id:'u8',  name:'Milot Zeka',     role:'employee',    dept:'Mirëmbajtje',  tech:true  },
-    { id:'u9',  name:'Saimir Dervishi', role:'employee',   dept:'Mirëmbajtje',  tech:true  },
-    { id:'u10', name:'Rakip Sula',     role:'employee',    dept:'Mirëmbajtje',  tech:true  }
-  ];
-  const departments = ['Operacione', 'Mirëmbajtje', 'Administratë'];
-
-  const tasks = [
-    { id:'t1',  title:'Inventar javor — Depo A', ownerId:'u4', createdBy:'u1', dept:'Operacione', priority:'high', status:'overdue', planType:'weekly', dueDate:D(-2), progress:40, locked:true, delayReason:null, completedAt:null, desc:'Numëro të gjitha raftet në Depon A dhe shëno mospërputhjet në fletën e inventarit.', note:'Numëro të gjitha raftet në Depon A.\nShëno mospërputhjet në fletën e inventarit.\nForklifti duhet të jetë i lirë paradite.', updates:[{by:'u4', at:DT(-1,15), note:'U numëruan 60% e rafteve, forklifti i padisponueshëm', progress:40}],
-      defense:{ taskId:'t1', by:'u4', at:DT(-1,16), category:'Tjetër', text:'Nuk pata kohë mjaftueshëm, puna doli e madhe.', eta:null, proof:null, status:'rejected', score:25, verdict:'I PAPRANUESHËM', why:['− shpjegimi është shumë i shkurtër (min. 40 shkronja)','− nuk përmban asnjë numër ose sasi','− mungon zotimi se kur do të kryhet','− asnjë dokument provë i bashkëngjitur'], reviewedBy:'u1', reviewedAt:DT(-1,17) } },
-    { id:'t2',  title:'Dorëzo paketën e faturave të furnitorëve', ownerId:'u6', createdBy:'u1', dept:'Administratë', priority:'normal', status:'completed', planType:'one_off', dueDate:D(-1), progress:100, locked:false, delayReason:'Portali i furnitorëve ishte jashtë funksionit për 2 ditë', completedAt:DT(0,8), updates:[{by:'u6', at:DT(0,8), note:'Përfunduar 1 ditë vonë — ndërprerje e portalit', progress:100}] },
-    { id:'t3',  title:'Përgatit prezantimin e sigurisë në punë', ownerId:'u5', createdBy:'u2', dept:'Operacione', priority:'normal', status:'in_progress', planType:'weekly', dueDate:D(0), progress:60, locked:false, delayReason:null, completedAt:null, updates:[{by:'u5', at:DT(0,9), note:'Sllajdet 1–8 gati, po shtohen fotot', progress:60}] },
-    { id:'t4',  title:'Porosit rripin e transportuesit zëvendësues', ownerId:'u8', createdBy:'u3', dept:'Mirëmbajtje', priority:'high', status:'open', planType:'one_off', dueDate:D(2), progress:0, locked:false, delayReason:null, completedAt:null, updates:[] },
-    { id:'t5',  title:'Kontrolli mujor i mbrojtjes nga zjarri', ownerId:'u9', createdBy:'u3', dept:'Mirëmbajtje', priority:'normal', status:'open', planType:'monthly', dueDate:D(5), progress:0, locked:false, delayReason:null, completedAt:null, updates:[] },
-    { id:'t6',  title:'Përditëso manualin e punonjësve v3', ownerId:'u6', createdBy:'u1', dept:'Administratë', priority:'normal', status:'completed', planType:'one_off', dueDate:D(-5), progress:100, locked:false, delayReason:null, completedAt:DT(-5,16), updates:[{by:'u6', at:DT(-5,16), note:'Publikuar në arkivën dixhitale', progress:100}] },
-    { id:'t7',  title:'Kalibro peshoren', ownerId:'u10', createdBy:'u3', dept:'Mirëmbajtje', priority:'normal', status:'completed', planType:'monthly', dueDate:D(-3), progress:100, locked:false, delayReason:'Kompleti i kalibrimit mbërriti 2 ditë vonë', completedAt:DT(-1,11), updates:[{by:'u10', at:DT(-1,11), note:'Kryer, certifikata u arkivua', progress:100}] },
-    { id:'t8',  title:'Shënimet ditore të takimit të ekipit', ownerId:'u4', createdBy:'u2', dept:'Operacione', priority:'low', status:'completed', planType:'daily', dueDate:D(0), progress:100, locked:false, delayReason:null, completedAt:DT(0,7,30), updates:[{by:'u4', at:DT(0,7,30), note:'Arkivuar', progress:100}] },
-    { id:'t9',  title:'Rakordimi i kartës së karburantit', ownerId:'u7', createdBy:'u1', dept:'Administratë', priority:'normal', status:'open', planType:'monthly', dueDate:D(1), progress:0, locked:false, delayReason:null, completedAt:null, updates:[] },
-    { id:'t10', title:'Pastro vendin 2 të punëtorisë', ownerId:'u7', createdBy:'u2', dept:'Operacione', priority:'low', status:'overdue', planType:'weekly', dueDate:D(-4), progress:10, locked:true, delayReason:null, completedAt:null, updates:[{by:'u7', at:DT(-3,14), note:'Filloi, nuk mbaroi me kohë', progress:10}],
-      defense:{ taskId:'t10', by:'u7', at:DT(-2,9), category:'Mungesë stafi', text:'Vendi 2 u pastrua pjesërisht më 01.12; mungonin 2 punëtorë dhe 1 pastrues industrial, mbeten 3 zona nga 5.', eta:D(1), proof:{kind:'purchase', id:'p4', label:'Materiale pastrimi · Jumbo'}, status:'accepted', score:85, verdict:'ARGUMENT I FORTË', why:['+20 shpjegim i plotë','+15 përmban numra/sasi konkretë','+10 përmban datë/timing','+10 zotim me datë të ardhshme','+20 i lidhur me dokument provë në sistem','+10 kategori e qartë: Mungesë stafi'], reviewedBy:'u2', reviewedAt:DT(-2,11) } },
-    { id:'t11', title:'Projekt-raporti tremujor i operacioneve', ownerId:'u5', createdBy:'u2', dept:'Operacione', priority:'high', status:'open', planType:'one_off', dueDate:D(7), progress:0, locked:false, delayReason:null, completedAt:null, updates:[] },
-    { id:'t12', title:'Inspekto hidraulikun e forkliftit FL-02', ownerId:'u9', createdBy:'u3', dept:'Mirëmbajtje', priority:'high', status:'completed', planType:'one_off', dueDate:D(-1), progress:100, locked:false, delayReason:null, completedAt:DT(-1,10), updates:[{by:'u9', at:DT(-1,10), note:'Inspektimi u krye, u gjet rrjedhje — u krijua urdhër pune', progress:100}] },
-    { id:'t13', title:'Arkivo kontratat e vjetra 2024', ownerId:'u6', createdBy:'u1', dept:'Administratë', priority:'low', status:'open', planType:'monthly', dueDate:D(10), progress:0, locked:false, delayReason:null, completedAt:null, updates:[] },
-    { id:'t14', title:'Porositja e drekës së ekipit', ownerId:'u7', createdBy:'u1', dept:'Operacione', priority:'low', status:'completed', planType:'weekly', dueDate:D(-6), progress:100, locked:false, delayReason:null, completedAt:DT(-6,12), updates:[{by:'u7', at:DT(-6,12), note:'U porosit', progress:100}] },
-    { id:'t15', title:'Përditëso shenjat e sigurisë — Salla 1', ownerId:'u4', createdBy:'u2', dept:'Operacione', priority:'normal', status:'completed', planType:'one_off', dueDate:D(-8), progress:100, locked:false, delayReason:null, completedAt:DT(-8,15), updates:[{by:'u4', at:DT(-8,15), note:'Shenjat u zëvendësuan', progress:100}] },
-    { id:'t16', title:'Përgatit eksportin e pagave', ownerId:'u6', createdBy:'u1', dept:'Administratë', priority:'high', status:'in_progress', planType:'monthly', dueDate:D(3), progress:30, locked:false, delayReason:null, completedAt:null, updates:[{by:'u6', at:DT(0,10), note:'Orët u importuan, po kontrollohen orët shtesë', progress:30}] }
-  ];
-
-  const documents = [
-    { id:'d1', title:'Kontratë furnizimi — Van Dijk Logistics', protocol:'SOM-2026-000101', type:'contract', dept:'Operacione', date:D(-40), keywords:['logjistikë','kontratë','2026','transport'], fileName:'contract-vandijk-2026.pdf', fileUrl:null, size:'1.2 MB', uploadedBy:'u1', ocrText:'Marrëveshje kuadër për shërbime transporti 2026...' },
-    { id:'d2', title:'Certifikatë sigurie — Forklift FL-02', protocol:'SOM-2026-000102', type:'certificate', dept:'Mirëmbajtje', date:D(-25), keywords:['forklift','siguri','certifikatë'], fileName:'fl02-certificate.pdf', fileUrl:null, size:'340 KB', uploadedBy:'u3', ocrText:'Certifikatë inspektimi...' },
-    { id:'d3', title:'Raporti i operacioneve T3', protocol:'SOM-2026-000103', type:'report', dept:'Operacione', date:D(-60), keywords:['tremujor','operacione','raport'], fileName:'q3-report.pdf', fileUrl:null, size:'2.1 MB', uploadedBy:'u2', ocrText:'Përmbledhje e tremujorit të tretë...' },
-    { id:'d4', title:'Faturë — Gamma Tools #INV-8841', protocol:'SOM-2026-000104', type:'invoice', dept:'Administratë', date:D(-5), keywords:['gama','faturë','vegla'], fileName:'inv-8841.pdf', fileUrl:null, size:'120 KB', uploadedBy:'u6', ocrText:'INV-8841 total 58.78 EUR...' },
-    { id:'d5', title:'Manuali i punonjësve v3', protocol:'SOM-2026-000105', type:'policy', dept:'Administratë', date:D(-5), keywords:['manual','politikë','burime njerëzore'], fileName:'handbook-v3.pdf', fileUrl:null, size:'890 KB', uploadedBy:'u1', ocrText:'Manuali i punonjësve, versioni 3...' },
-    { id:'d6', title:'Raport inspektimi — Transportuesi B', protocol:'SOM-2026-000106', type:'report', dept:'Mirëmbajtje', date:D(-10), keywords:['transportues','inspektim'], fileName:'conveyor-b-report.pdf', fileUrl:null, size:'450 KB', uploadedBy:'u9', ocrText:'Kontrolli mujor i sigurisë së makinës...' }
-  ];
-
-  const purchases = [
-    { id:'p1', by:'u4', vendor:'Albert Heijn', date:D(-2), total:22.61, currency:'EUR', status:'approved', receiptUrl:null, items:[{name:'Kafe kokrra 500g', qty:2, price:4.49},{name:'Qumësht 1L', qty:6, price:1.29},{name:'Sheqer 1kg', qty:3, price:1.99}] },
-    { id:'p2', by:'u8', vendor:'Gamma', date:D(-5), total:58.78, currency:'EUR', status:'approved', receiptUrl:null, items:[{name:'Doreza sigurie (kuti)', qty:4, price:12.95},{name:'Lidhëse kabllosh 100 copë', qty:2, price:3.49}] },
-    { id:'p3', by:'u9', vendor:'Praxis', date:D(-1), total:30.43, currency:'EUR', status:'pending_review', receiptUrl:null, items:[{name:'WD-40 400ml', qty:2, price:8.99},{name:'Shirit ngjitës', qty:5, price:2.49}] },
-    { id:'p4', by:'u6', vendor:'Jumbo', date:D(-8), total:39.90, currency:'EUR', status:'approved', receiptUrl:null, items:[{name:'Letër printeri A4', qty:10, price:3.99}] },
-    { id:'p5', by:'u7', vendor:'Bol.com', date:D(-12), total:29.97, currency:'EUR', status:'approved', receiptUrl:null, items:[{name:'Kabllo HDMI 2m', qty:3, price:9.99}] },
-    { id:'p6', by:'u10', vendor:'Karwei', date:D(-3), total:37.93, currency:'EUR', status:'pending_review', receiptUrl:null, items:[{name:'Bojë e bardhë 2.5L', qty:1, price:24.95},{name:'Set furçash', qty:2, price:6.49}] }
-  ];
-
-  const vehicles = [
-    { id:'v1', plate:'NL-123-AB', model:'Ford Transit', driverId:'u8', fuelType:'diesel' },
-    { id:'v2', plate:'NL-456-CD', model:'Volkswagen Caddy', driverId:'u9', fuelType:'diesel' },
-    { id:'v3', plate:'NL-789-EF', model:'Mercedes Sprinter', driverId:'u10', fuelType:'diesel' }
-  ];
-
-  const fuel = [
-    { id:'f1', vehicleId:'v1', driverId:'u8', date:D(-1), liters:42.5, amount:78.90, pricePerL:1.856, odometer:48210, station:'Shell Tiranë', status:'approved', receiptUrl:null },
-    { id:'f2', vehicleId:'v2', driverId:'u9', date:D(-3), liters:28.0, amount:51.24, pricePerL:1.830, odometer:31540, station:'TotalEnergies', status:'approved', receiptUrl:null },
-    { id:'f3', vehicleId:'v1', driverId:'u8', date:D(-9), liters:55.2, amount:99.36, pricePerL:1.800, odometer:47890, station:'Shell Tiranë', status:'approved', receiptUrl:null },
-    { id:'f4', vehicleId:'v3', driverId:'u10', date:D(-6), liters:61.0, amount:114.07, pricePerL:1.870, odometer:22130, station:'Esso', status:'approved', receiptUrl:null },
-    { id:'f5', vehicleId:'v2', driverId:'u9', date:D(-14), liters:31.5, amount:56.70, pricePerL:1.800, odometer:31120, station:'TotalEnergies', status:'approved', receiptUrl:null },
-    { id:'f6', vehicleId:'v1', driverId:'u8', date:D(-18), liters:48.0, amount:86.40, pricePerL:1.800, odometer:47450, station:'Shell Tiranë', status:'approved', receiptUrl:null },
-    { id:'f7', vehicleId:'v3', driverId:'u10', date:D(-22), liters:58.4, amount:105.12, pricePerL:1.800, odometer:21780, station:'Esso', status:'approved', receiptUrl:null },
-    { id:'f8', vehicleId:'v2', driverId:'u9', date:D(-30), liters:29.8, amount:53.64, pricePerL:1.800, odometer:30750, station:'TotalEnergies', status:'approved', receiptUrl:null },
-    { id:'f9', vehicleId:'v1', driverId:'u8', date:D(-2), liters:35.0, amount:65.10, pricePerL:1.860, odometer:48400, station:'Shell Tiranë', status:'pending_review', receiptUrl:null }
-  ];
-
-  const equipment = [
-    { id:'e1', code:'EQ-CONV-B', name:'Transportuesi B', category:'machine', location:'Salla 1', status:'operational', nextDue:D(3) },
-    { id:'e2', code:'EQ-FL02', name:'Forklift FL-02', category:'vehicle', location:'Oborri', status:'maintenance', nextDue:D(-2) },
-    { id:'e3', code:'EQ-PUMP3', name:'Pompë uji P-3', category:'machine', location:'Dhoma e instalimeve', status:'operational', nextDue:D(12) },
-    { id:'e4', code:'EQ-SCALE1', name:'Peshore WS-1', category:'tool', location:'Depo A', status:'operational', nextDue:D(20) },
-    { id:'e5', code:'EQ-GEN1', name:'Gjenerator GEN-1', category:'machine', location:'Bodrumi', status:'operational', nextDue:D(45) },
-    { id:'e6', code:'EQ-COMP1', name:'Kompresor ajri AC-1', category:'machine', location:'Punëtoria', status:'operational', nextDue:D(7) }
-  ];
-
-  const templates = [
-    { id:'tp1', category:'machine', name:'Kontroll mujor i sigurisë së makinës', freqDays:30, items:[
-      { id:'i1', name:'Kontroll vizual i dëmtimeve', type:'pass_fail' },
-      { id:'i2', name:'Niveli i lubrifikantit OK', type:'pass_fail' },
-      { id:'i3', name:'Tensioni i rripit / zinxhirit', type:'pass_fail' },
-      { id:'i4', name:'Mbrojtëset e sigurisë në vend', type:'checklist' },
-      { id:'i5', name:'Zhurma / dridhja normale', type:'checklist' },
-      { id:'i6', name:'Foto e pllakëzës identifikuese', type:'photo' }
-    ]},
-    { id:'tp2', category:'vehicle', name:'Inspektim tremujor i automjetit', freqDays:90, items:[
-      { id:'j1', name:'Gjendja e gomave', type:'pass_fail' },
-      { id:'j2', name:'Frenat', type:'pass_fail' },
-      { id:'j3', name:'Dritat funksionojnë', type:'checklist' },
-      { id:'j4', name:'Nivelet e lëngjeve', type:'checklist' },
-      { id:'j5', name:'Dokumentacioni i vlefshëm', type:'checklist' }
-    ]}
-  ];
-
-  const inspections = [
-    { id:'in1', equipmentId:'e1', templateId:'tp1', inspectorId:'u9', scheduledAt:D(-10), performedAt:DT(-10,10), status:'completed', overall:'pass', results:[{itemId:'i1', result:'pass'},{itemId:'i2', result:'pass'},{itemId:'i3', result:'pass'},{itemId:'i4', result:'pass'},{itemId:'i5', result:'pass'}] },
-    { id:'in2', equipmentId:'e2', templateId:'tp2', inspectorId:'u8', scheduledAt:D(-2), performedAt:DT(-2,14), status:'completed', overall:'fail', results:[{itemId:'j1', result:'pass'},{itemId:'j2', result:'fail', notes:'Rrjedhje hidraulike nën shasinë'},{itemId:'j3', result:'pass'},{itemId:'j4', result:'pass'},{itemId:'j5', result:'pass'}] },
-    { id:'in3', equipmentId:'e3', templateId:'tp1', inspectorId:null, scheduledAt:D(12), performedAt:null, status:'scheduled', overall:null, results:[] },
-    { id:'in4', equipmentId:'e6', templateId:'tp1', inspectorId:null, scheduledAt:D(7), performedAt:null, status:'scheduled', overall:null, results:[] },
-    { id:'in5', equipmentId:'e4', templateId:'tp1', inspectorId:'u10', scheduledAt:D(-25), performedAt:DT(-25,9), status:'completed', overall:'pass', results:[{itemId:'i1', result:'pass'},{itemId:'i2', result:'pass'},{itemId:'i3', result:'pass'},{itemId:'i4', result:'pass'},{itemId:'i5', result:'pass'}] }
-  ];
-
-  const workOrders = [
-    { id:'w1', title:'Riparo transportuesin B — drejtimi i rripit', desc:'Rripi devijon nga e djathta nën ngarkesë. Kontrollo rulat e drejtimit dhe tensionin.', equipmentId:'e1', priority:'high', status:'in_progress', assignedTo:'u9', createdBy:'u3', timerStartedAt:DT(0,7,40), accumulatedMs:3*3600*1000+20*60000, fix:'', parts:[], createdAt:DT(-1,9) },
-    { id:'w2', title:'Zëvendëso guarnicionin e pompës P-3', desc:'Guarnicioni rrjedh në bosht. Zëvendëso me komplet të ri.', equipmentId:'e3', priority:'normal', status:'completed', assignedTo:'u8', createdBy:'u3', timerStartedAt:null, accumulatedMs:95*60000, fix:'U zëvendësua kompleti i guarnicionit, testi i presionit OK.', parts:[{name:'Komplet guarnicioni P-3', qty:1, cost:18.50}], createdAt:DT(-3,8) },
-    { id:'w3', title:'Forklift FL-02 — rrjedhje hidraulike', desc:'Krijuar automatikisht nga inspektimi i dështuar: rrjedhje hidraulike nën shasinë.', equipmentId:'e2', priority:'high', status:'open', assignedTo:'u8', createdBy:'u1', timerStartedAt:null, accumulatedMs:0, fix:'', parts:[], createdAt:DT(-2,15) },
-    { id:'w4', title:'Kalibro peshoren WS-1', desc:'Kalibrim vjetor me pesha të certifikuara.', equipmentId:'e4', priority:'normal', status:'verified', assignedTo:'u10', createdBy:'u3', timerStartedAt:null, accumulatedMs:45*60000, fix:'Kalibruar, certifikata u arkivua në arkivë.', parts:[], createdAt:DT(-6,9) },
-    { id:'w5', title:'Servis vjetor i gjeneratorit GEN-1', desc:'Vaj, filtra, test ngarkese.', equipmentId:'e5', priority:'normal', status:'assigned', assignedTo:'u9', createdBy:'u3', timerStartedAt:null, accumulatedMs:0, fix:'', parts:[], createdAt:DT(0,8) },
-    { id:'w6', title:'Riparim i ndriçimit të punëtorisë', desc:'Dy drita tavani po dridhen në vendin 2.', equipmentId:null, priority:'low', status:'verified', assignedTo:'u10', createdBy:'u1', timerStartedAt:null, accumulatedMs:35*60000, fix:'U zëvendësuan balastet dhe tubat.', parts:[{name:'Balast 36W', qty:2, cost:9.95}], createdAt:DT(-9,10) }
-  ];
-
-  const notifications = [
-    { id:'n1', userId:'u1', type:'delay_submitted', title:'U dorëzua arsyeja e vonesës', body:'"Dorëzo paketën e faturave të furnitorëve" (Jeta Morina) — 1 ditë vonë: Portali i furnitorëve ishte jashtë funksionit për 2 ditë', read:false, at:DT(0,8,5) },
-    { id:'n2', userId:'u1', type:'overdue', title:'Detyrë e vonuar: Inventar javor', body:'Përgjegjësi Sokol Gashi — 2 ditë vonë. Detyra është e bllokuar derisa të dorëzohet arsyeja e vonesës.', read:false, at:DT(0,7,0) },
-    { id:'n3', userId:'u1', type:'receipt_review', title:'2 kupona në pritje të verifikimit', body:'Praxis (€30.43) dhe Karwei (€37.93) presin aprovim.', read:false, at:DT(0,7,30) },
-    { id:'n4', userId:'u4', type:'overdue', title:'Detyra juaj është e vonuar dhe e bllokuar', body:'"Inventar javor — Depo A" ka kaluar afatin. Dorëzoni arsyen e vonesës për ta hequr bllokimin.', read:false, at:DT(0,7,0) },
-    { id:'n5', userId:'u5', type:'due_today', title:'Detyra skadon sot', body:'"Përgatit prezantimin e sigurisë në punë" skadon sot.', read:true, at:DT(0,7,0) }
-  ];
-
-  const leave = [
-    { id:'lv1', userId:'u6', type:'annual', from:D(-12), to:D(-7), days:5, status:'approved', reason:'Pushim vjetor i planifikuar', decidedBy:'u1', at:DT(-20,10) },
-    { id:'lv2', userId:'u4', type:'sick', from:D(-3), to:D(-1), days:3, status:'approved', reason:'Gripë e fortë — raport mjeku i dorëzuar', decidedBy:'u2', at:DT(-3,8) },
-    { id:'lv3', userId:'u9', type:'annual', from:D(4), to:D(8), days:5, status:'pending', reason:'Pushim vjetor familjar', decidedBy:null, at:DT(-1,9) },
-    { id:'lv4', userId:'u7', type:'annual', from:D(-40), to:D(-36), days:5, status:'approved', reason:'Pushim vjetor', decidedBy:'u1', at:DT(-45,11) },
-    { id:'lv5', userId:'u5', type:'unpaid', from:D(10), to:D(10), days:1, status:'pending', reason:'Çështje personale', decidedBy:null, at:DT(0,7) }
-  ];
-
-  return { users, departments, tasks, documents, purchases, vehicles, fuel, equipment, templates, inspections, workOrders, notifications, leave,
-    settings:{ currency:'EUR', euroLek:98.5, company:{ name:'SHA. Ndërtimi', nui:'L81234567A', addr:'Rr. Dritan Hoxha 21, Tiranë' }, leaveDays:20, stock:{} },
-    session:{ userId:'u1' }, protocolSeq:107 };
+  /* Pa të dhëna demo: aplikacioni hapet plotësisht bosh.
+     Përdoruesit dhe të dhënat reale vijnë nga reja pas hyrjes (SOMNis). */
+  const z = '00000000-0000-4000-8000-000000000000';
+  return {
+    users: [{ id: z, name: '', role: 'employee', dept: '', tech: false }],
+    departments: [], tasks: [], documents: [], purchases: [], vehicles: [], fuel: [],
+    equipment: [], templates: [], inspections: [], workOrders: [], notifications: [],
+    leave: [], sysorders: [],
+    settings: { currency: 'EUR', euroLek: 98.5, company: { name: 'SOM', nui: '', addr: '' }, leaveDays: 20, stock: {} },
+    session: { userId: z }, protocolSeq: 0, _cloud: true, _bosh: true
+  };
 }
 
 // ---------------- State ----------------
@@ -3751,14 +3627,11 @@ try { S = JSON.parse(localStorage.getItem(LS_KEY)) || seedData(); }
 catch (e) { S = seedData(); }
 if (!S || !S.users) S = seedData();
 if (!S.settings) S.settings = { currency:'EUR', euroLek:98.5 };
-if (!S.settings.company) S.settings.company = { name:'SHA. Ndërtimi', nui:'L81234567A', addr:'Rr. Dritan Hoxha 21, Tiranë' };
+if (!S.settings.company) S.settings.company = { name:'SOM', nui:'', addr:'' };
 if (!S.settings.leaveDays) S.settings.leaveDays = 20;
 if (!S.settings.stock) S.settings.stock = {};
 if (!S.leave) S.leave = [];
 function save() { try { localStorage.setItem(LS_KEY, JSON.stringify(S)); } catch (e) { toast('⚠️ Memoria plot — provoni foto më të vogla'); } }
-function resetDemo() { if (window.SOM_CONFIG && window.SOM_CONFIG.url && window.SOMAuth && window.SOMAuth.sesion && window.SOMAuth.sesion()) {
-    toast('⚠️ Në sistemin e vërtetë të dhënat demo nuk rikthehen. Kjo bëhet vetëm në demonstrim.'); return; }
-  confirmDo('Të gjitha ndryshimet që keni bërë do të fshihen dhe do të rikthehen të dhënat demo. Vazhdoni?', () => { localStorage.removeItem(LS_KEY); S = seedData(); save(); currentUserId = 'u1'; navigate('dashboard'); toast('Të dhënat demo u rikthyen'); }); }
 
 // ---------------- Helpers ----------------
 let currentUserId = S.session?.userId || 'u1';
@@ -3886,7 +3759,7 @@ function syncPrintHead() {
   const c = (S.settings && S.settings.company) || {};
   const a = $('#ph-company'), b = $('#ph-title'), d = $('#ph-meta');
   if (!a) return;
-  a.textContent = (c.name || 'SHA. Ndërtimi') + (c.nui ? ' · NUI ' + c.nui : '');
+  a.textContent = (c.name || 'SOM') + (c.nui ? ' · NUI ' + c.nui : '');
   b.textContent = $('#view-title') ? $('#view-title').textContent : '';
   d.textContent = 'Gjeneruar ' + new Date().toLocaleString('sq-AL') + ' nga ' + me().name + ' · ' + (c.addr || '');
 }
@@ -4507,27 +4380,12 @@ function shkarkoKuponP(id) {
 
 // ---------------- Purchases + OCR ----------------
 let purchaseTab = 'history', purchaseSearch = '';
-const SAMPLE_RECEIPTS = {
-  ah:    { vendor:'Konzum', address:'Rr. Kryesore 12, Tiranë', date: today(), items:[{name:'Kafe kokrra 500g',qty:2,price:4.49},{name:'Qumësht 1L',qty:4,price:1.29}], total: 14.14 },
-  gamma: { vendor:'Gama', address:'Rr. Industrisë 3, Tiranë', date: today(), items:[{name:'Doreza sigurie (kuti)',qty:2,price:12.95},{name:'Lidhëse kabllosh 100 copë',qty:3,price:3.49}], total: 36.37 },
-  praxis:{ vendor:'Praxis', address:'Rr. Punëtorëve 8, Tiranë', date: today(), items:[{name:'WD-40 400ml',qty:2,price:8.99},{name:'Shirit ngjitës',qty:5,price:2.49}], total: 30.43 }
-};
 function receiptPaperHTML(r) {
   return `<div class="receipt-paper"><div class="r-head">${esc(r.vendor)}<br><span style="font-weight:400;font-size:11px">${esc(r.address || '')}</span></div>
   ${r.items.map(i => `<div class="r-row"><span>${esc(i.name)} x${i.qty}</span><span>${money(i.price * i.qty)}</span></div>`).join('')}
   <div class="r-row"><span>TVSH 20%</span><span>${money(r.total * 0.20 / 1.20)}</span></div>
   <div class="r-total r-row"><span>TOTALI</span><span>${money(r.total)}</span></div>
   <div style="text-align:center;margin-top:8px;font-size:11px">Data: ${fmtDate(r.date)}<br>*** FALEMINDERIT ***</div></div>`;
-}
-function randomReceipt() {
-  const vendors = ['Konzum','Gama','Praxis','Big Market','Neptun','Action','Bauhaus','Hema'];
-  const pool = [['Coffee beans 500g',4.49],['Milk 1L',1.29],['Safety gloves (box)',12.95],['Cable ties 100pc',3.49],['WD-40 400ml',8.99],['Duct tape',2.49],['Printer paper A4',3.99],['HDMI cable 2m',9.99],['Paint white 2.5L',24.95],['Brush set',6.49],['Sugar 1kg',1.99],['Batteries AA (8)',5.49]];
-  const vendor = vendors[Math.floor(Math.random() * vendors.length)];
-  const n = 2 + Math.floor(Math.random() * 3);
-  const items = [];
-  for (let i = 0; i < n; i++) { const p = pool[Math.floor(Math.random() * pool.length)]; items.push({ name: p[0], qty: 1 + Math.floor(Math.random() * 4), price: p[1] }); }
-  const total = items.reduce((a, i) => a + i.qty * i.price, 0);
-  return { vendor, address: '—', date: today(), items, total: Math.round(total * 100) / 100 };
 }
 function renderPurchases() {
   const pending = S.purchases.filter(p => p.status === 'pending_review');
@@ -4550,7 +4408,7 @@ function renderPurchases() {
       ${canApprove() ? `<button class="btn green sm" onclick="approvePurchase('${p.id}')">Aprovo</button> <button class="btn danger sm" onclick="rejectPurchase('${p.id}')">Refuzo</button>` : '<span class="badge b-amber">Në pritje të koordinatorit</span>'} <button class="btn gray sm" onclick="openDocLinks('purchase','${p.id}')">🔗</button></div>`).join('')
     : '<div class="empty"><div class="big">✅</div>Radha është bosh — të gjitha kuponat u verifikuan.</div>'}</div>`;
   } else {
-    body = `<div class="panel"><h2>Blerje e re</h2><p class="muted small" style="margin-bottom:12px">Fotografoni kuponin (kamera e telefonit funksionon) ose zgjidhni një shembull — OCR nxjerr furnitorin, datën, artikujt dhe totalin. Asgjë nuk hyn në raporte derisa koordinatori ta aprovojë.</p>
+    body = `<div class="panel"><h2>Blerje e re</h2><p class="muted small" style="margin-bottom:12px">Fotografoni kuponin (kamera e telefonit funksionon) — OCR nxjerr furnitorin, datën, artikujt dhe totalin. Asgjë nuk hyn në raporte derisa koordinatori ta aprovojë.</p>
     <button class="btn primary" onclick="openOcrModal()">${icon('camera', 16)} Kap kuponin</button></div>`;
   }
   return `<div class="filterbar" style="padding:0 2px"><div style="flex:1"></div>
@@ -4568,15 +4426,10 @@ function renderOcrModal() {
   const d = ocrDraft;
   let body = '';
   if (d.step === 1) {
-    body = `<div class="f"><label>Opsioni A — fotografoni / ngarkoni kuponin</label>
+    body = `<div class="f"><label>Fotografo ose zgjidh kuponin / faturën (foto ose PDF)</label>
       <input type="file" class="filedrop" id="ocr-file" accept="image/*,.pdf" capture="environment" onchange="ocrFilePicked(this)">
       <label class="filebtn" for="ocr-file" id="ocr-lbl">${icon('camera', 16)} Fotografo ose zgjidh kuponin</label></div>
-      <div class="f"><label>Opsioni B — provoni një kupon shembull</label>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="btn ghost" onclick="ocrPickSample('ah')">Konzum</button>
-        <button class="btn ghost" onclick="ocrPickSample('gamma')">Gama</button>
-        <button class="btn ghost" onclick="ocrPickSample('praxis')">Praxis</button>
-      </div></div>
+
     `;
   } else if (d.step === 2) {
     body = `${d.err ? `<div class="lock-note" style="background:#fff1f1;border-color:#ffd0d0;color:#a11">⚠️ OCR nuk arriti ta lexojë foton: ${esc(d.err)}<br><span class="muted small">Provoni një foto më të ndritshme dhe më të drejtë.</span></div>` : ''}
@@ -4604,7 +4457,6 @@ function renderOcrModal() {
     : `<button class="btn gray" onclick="closeModal()">Anulo</button>`;
   openModal('🧾 Kap kuponin — OCR', body, footer, true);
 }
-function ocrPickSample(key) { ocrDraft.data = JSON.parse(JSON.stringify(SAMPLE_RECEIPTS[key])); ocrDraft.step = 2; renderOcrModal(); }
 function ocrFilePicked(input) {
   if (!input.files[0]) return;
   const lb = $('#ocr-lbl'); if (lb) { lb.classList.add('picked'); lb.innerHTML = '✅ ' + esc(input.files[0].name); }
@@ -4622,18 +4474,6 @@ function ocrFilePicked(input) {
   });
 }
 async function ocrRunScan() {
-  // mostra (pa skedar) -> të dhëna demo
-  if (!ocrDraft.file) {
-    ocrDraft.step = 3; renderOcrModal();
-    const steps = ['Po zbulohet dokumenti…', 'Po lexohet furnitori &amp; data…', 'Po nxirren artikujt…', 'Po llogaritet totali…'];
-    let i = 0;
-    const iv = setInterval(() => {
-      const el = $('#ocr-step'); if (!el) { clearInterval(iv); return; }
-      el.innerHTML = steps[i]; i++;
-      if (i >= steps.length) { clearInterval(iv); ocrDraft.step = 4; renderOcrModal(); }
-    }, 480);
-    return;
-  }
   // foto reale -> OCR i vërtetë
   ocrDraft.step = 3; ocrDraft.err = null; renderOcrModal();
   $('#ocr-step').innerHTML = '📤 Po dërgohet fotografia…';
@@ -4788,27 +4628,26 @@ function renderFuel() {
 function renderFuelOLD_REMOVED() {}
 
 let fuelDraft = null;
-function openFuelModal() { fuelDraft = { step: 1, data: null, imgUrl: null, vehicleId: S.vehicles[0].id }; renderFuelModal(); }
+function openFuelModal() { fuelDraft = { step: 1, data: null, imgUrl: null, vehicleId: (S.vehicles[0] || {}).id || null }; renderFuelModal(); }
 
 function renderFuelModal() {
   const d = fuelDraft;
   let body = '';
   if (d.step === 1) {
     body = `<div class="f"><label>Automjeti</label><select id="fl-vehicle" onchange="fuelDraft.vehicleId=this.value">${S.vehicles.map(v => `<option value="${v.id}" ${v.id === d.vehicleId ? 'selected' : ''}>${esc(v.plate)} — ${esc(v.model)}</option>`).join('')}</select></div>
-    <div class="f"><label>Opsioni A — fotografoni ose skanoni kuponin / faturën</label>
+    <div class="f"><label>Fotografo ose zgjidh kuponin / faturën (foto ose PDF)</label>
       <input type="file" class="filedrop" id="fl-file" accept="image/*,.pdf" capture="environment" onchange="fuelFilePicked(this)">
       <label class="filebtn" for="fl-file" id="fl-lbl">${icon('camera', 16)} Fotografo ose zgjidh kuponin</label>
       <div class="hint">Fotoja ruhet me regjistrimin dhe hapet më vonë nga historiku.</div>
       <div id="fl-preview" style="margin-top:8px"></div></div>
-    <div class="f"><label>Opsioni B — provoni një kupon shembull</label>
-      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn ghost" onclick="fuelPickSample()">Kupon Shell (38.4 L)</button></div></div>
+
     `;
   } else if (d.step === 2) {
     body = `${d.err ? `<div class="lock-note" style="background:#fff1f1;border-color:#ffd0d0;color:#a11">⚠️ OCR nuk arriti ta lexojë kuponin: ${esc(d.err)}<br><span class="muted small">Provoni një foto më të ndritshme dhe më të drejtë.</span></div>` : ''}
-      ${d.imgUrl ? `<img src="${d.imgUrl}" style="width:100%;border-radius:10px;border:1px solid var(--line);margin-bottom:12px">` : d.fileName ? pdfBoxHTML(d.fileName) : `<div class="receipt-paper"><div class="r-head">SHELL<br><span style="font-weight:400;font-size:11px">Tiranë, Autostrada</span></div><div class="r-row"><span>Dizel</span><span>38.40 L</span></div><div class="r-row"><span>Çmimi/L</span><span>1.860</span></div><div class="r-total r-row"><span>TOTALI</span><span>${money(71.42)}</span></div><div style="text-align:center;margin-top:8px;font-size:11px">Data: ${fmtDate(today())}</div></div>`}
+      ${d.imgUrl ? `<img src="${d.imgUrl}" style="width:100%;border-radius:10px;border:1px solid var(--line);margin-bottom:12px">` : d.fileName ? pdfBoxHTML(d.fileName) : ''}
     <div style="text-align:center;margin-top:14px"><button class="btn primary" onclick="fuelRunScan()">${icon('zap', 15)} ${d.err ? 'Provo përsëri' : 'Lexo kuponin (OCR)'}</button></div>`;
   } else if (d.step === 3) {
-    body = `<div style="position:relative">${d.imgUrl ? `<img src="${d.imgUrl}" style="width:100%;border-radius:10px">` : d.fileName ? pdfBoxHTML(d.fileName) : '<div class="receipt-paper"><div class="r-head">SHELL</div><div class="r-row"><span>Dizel</span><span>38.40 L</span></div><div class="r-total r-row"><span>TOTALI</span><span>' + money(71.42) + '</span></div></div>'}<div class="scanline"></div></div>
+    body = `<div style="position:relative">${d.imgUrl ? `<img src="${d.imgUrl}" style="width:100%;border-radius:10px">` : d.fileName ? pdfBoxHTML(d.fileName) : ''}<div class="scanline"></div></div>
     <div class="ocr-steps" id="ocr-step">Po zbulohet dokumenti…</div>`;
   } else {
     const r = d.data;
@@ -4832,7 +4671,6 @@ function renderFuelModal() {
 }
 
 function fuelSyncVehicle() { const el = $('#fl-vehicle'); if (el) fuelDraft.vehicleId = el.value; }
-function fuelPickSample() { fuelSyncVehicle(); fuelDraft.data = { liters: 38.4, amount: 71.42, pricePerL: 1.86, date: today(), station: 'Shell Tiranë' }; fuelDraft.step = 2; renderFuelModal(); }
 function fuelFilePicked(input) {
   fuelSyncVehicle();
   if (!input.files[0]) return;
@@ -4848,13 +4686,6 @@ function fuelFilePicked(input) {
   });
 }
 async function fuelRunScan() {
-  if (!fuelDraft.file) {
-    fuelDraft.step = 3; renderFuelModal();
-    const steps = ['Po zbulohet dokumenti…', 'Po lexohen litrat &amp; vlera…', 'Po nxirret data &amp; pika…'];
-    let i = 0;
-    const iv = setInterval(() => { const el = $('#ocr-step'); if (!el) { clearInterval(iv); return; } el.innerHTML = steps[i]; i++; if (i >= steps.length) { clearInterval(iv); fuelDraft.step = 4; renderFuelModal(); } }, 500);
-    return;
-  }
   fuelDraft.step = 3; fuelDraft.err = null; renderFuelModal();
   $('#ocr-step').innerHTML = '📤 Po dërgohet fotografia…';
   try {
@@ -4895,7 +4726,7 @@ async function fuelSave() {
       toast('⚠️ Skedari origjinal nuk u ruajt: ' + esc(e.message));
     }
   }
-  S.fuel.unshift({ id: uid(), vehicleId: ($('#fl-vehicle') ? $('#fl-vehicle').value : null) || fuelDraft.vehicleId || S.vehicles[0].id, driverId: currentUserId,
+  S.fuel.unshift({ id: uid(), vehicleId: ($('#fl-vehicle') ? $('#fl-vehicle').value : null) || fuelDraft.vehicleId || (S.vehicles[0] || {}).id || null, driverId: currentUserId,
     date: $('#fl-date').value || today(), liters, amount, pricePerL: liters ? Math.round(amount / liters * 10000) / 10000 : 0,
     odometer: +$('#fl-odo').value || null, station: $('#fl-station').value, status: 'pending_review', receiptUrl,
     ocrText: fuelDraft.data?.ocrText || '', ocrConfidence: fuelDraft.data?.confidence || null, plate: fuelDraft.data?.plate || '' });
@@ -6120,7 +5951,7 @@ navigate('dashboard');
       sysorders: bashko('sysorders', db.sysorders),
       settings: (isCloud && lokale.settings) ? lokale.settings : {
         currency: 'EUR', euroLek: 98.5,
-        company: { name: 'SHA. Ndërtimi', nui: 'L81234567A', addr: 'Rr. Dritan Hoxha 21, Tiranë' },
+        company: { name: 'SOM', nui: '', addr: '' },
         leaveDays: 20, stock: {}
       },
       session: { userId: u.id },
@@ -6143,11 +5974,7 @@ navigate('dashboard');
 
     /* etiketa: në regjimin e vërtetë s'shfaqet "protótip / të dhëna testi" */
     const tag = document.getElementById('som-tag');
-    if (tag) { tag.textContent = 'SOM · LLOGARI E VËRTETË'; tag.style.background = '#166534'; tag.style.color = '#fff'; }
-
-    /* butoni "Rikthe demo" s'ka vend në bazën e vërtetë */
-    const rst = document.getElementById('som-reset');
-    if (rst) rst.style.display = 'none';
+    if (tag) { tag.textContent = 'SOM · LLOGARI E VËRTETË'; tag.style.background = '#166534'; tag.style.color = '#fff'; tag.style.display = 'inline-block'; }
 
     /* shirit statusi lart */
     shirit(u);
