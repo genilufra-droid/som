@@ -869,13 +869,15 @@ ${merges.length ? `<mergeCells>${merges.map(m => `<mergeCell ref="${m}"/>`).join
 
   /* ---------- ndihmës ---------- */
   const curLbl = () => (typeof S !== 'undefined' && S.settings && S.settings.currency === 'ALL') ? 'L' : '€';
-  const cv = n => (typeof S !== 'undefined' && S.settings && S.settings.currency === 'ALL') ? Math.round(n * (S.settings.euroLek || 98.5)) : Math.round(n * 100) / 100;
-  const vatPct = () => Number((S.settings && S.settings.vat) || 20);
+  const cv = n => (typeof S !== 'undefined' && S.settings && S.settings.currency === 'ALL')
+    ? Math.round(n * settingNumber('euroLek', 98.5, 0.000001))
+    : Math.round(n * 100) / 100;
+  const vatPct = () => settingNumber('vat', 20, 0);
   const net = g => g / (1 + vatPct() / 100);
   const vatAmt = g => g - net(g);
   const curNote = () => (S.settings && S.settings.currency === 'ALL')
-    ? `Të gjitha vlerat në lekë (1 € = ${S.settings.euroLek} L)`
-    : `Të gjitha vlerat në euro (1 € = ${S.settings.euroLek} L)`;
+    ? `Të gjitha vlerat në lekë (1 € = ${rateEL()} L)`
+    : `Të gjitha vlerat në euro (1 € = ${rateEL()} L)`;
   const fdate = iso => { if (!iso) return '—'; const d = new Date(iso.length <= 10 ? iso + 'T00:00:00' : iso); return String(d.getDate()).padStart(2, '0') + '.' + String(d.getMonth() + 1).padStart(2, '0') + '.' + d.getFullYear(); };
   const ftime = iso => { if (!iso) return '—'; const d = new Date(iso); return fdate(iso) + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
   const un = id => (S.users.find(u => u.id === id) || {}).name || '—';
@@ -1545,7 +1547,7 @@ ${merges.length ? `<mergeCells>${merges.map(m => `<mergeCell ref="${m}"/>`).join
     const totalDays = appr.reduce((a, l) => a + l.days, 0);
     const perUser = S.users.map(u => {
       const used = S.leave.filter(l => l.userId === u.id && l.status === 'approved' && l.type === 'annual' && l.from.slice(0, 4) === String(yr)).reduce((a, l) => a + l.days, 0);
-      const tot = Number(S.settings.leaveDays || 20);
+      const tot = leaveDaysTotal();
       return [u.name, u.dept, tot, used, Math.max(0, tot - used), used ? Math.round(used / tot * 100) + '%' : '0%'];
     }).sort((a, b) => b[3] - a[3]);
     return base({
@@ -2044,10 +2046,9 @@ ${merges.length ? `<mergeCells>${merges.map(m => `<mergeCell ref="${m}"/>`).join
 
   function ensure() {
     if (!S.sysorders) S.sysorders = [];
-    if (!S.settings.supervisor) S.settings.supervisor = { enabled: true, lastRun: null, runs: 0 };
-    if (!S.settings.vat) S.settings.vat = 20;
+    S.settings = normalizeSettings(S.settings);
   }
-  const vatRate = () => Number((S.settings && S.settings.vat) || 20);
+  const vatRate = () => settingNumber('vat', 20, 0);
   const netOf = g => g / (1 + vatRate() / 100);
 
   /* ---------------- RREGULLAT: çfarë do të thotë "epror" ---------------- */
@@ -3521,11 +3522,14 @@ const fmtDateTime = iso => { if (!iso) return '—'; const d = new Date(iso); re
 const relDay = iso => { const n = dayDiff(iso, today()); if (n === 0) return 'sot'; if (n === 1) return 'nesër'; if (n === -1) return 'dje'; if (n === 2) return 'pas 2 ditësh'; return n > 0 ? 'pas ' + n + ' ditësh' : 'para ' + Math.abs(n) + ' ditësh'; };
 const ditë = n => Math.abs(n) === 1 ? '1 ditë' : Math.abs(n) + ' ditë';
 // ---------- Monedha: LEK dhe EURO ----------
-const rateEL = () => Number(S.settings?.euroLek || 98.5);
-const cur = () => S.settings?.currency || 'EUR';
+const rateEL = () => settingNumber('euroLek', 98.5, 0.000001);
+const cur = () => S.settings?.currency === 'ALL' ? 'ALL' : 'EUR';
 function money(n, forceCur) {
-  const v = Number(n || 0);
-  const c = forceCur || cur();
+  const raw = Number(n || 0);
+  const explicit = forceCur === 'ALL' || forceCur === 'EUR';
+  const c = explicit ? forceCur : cur();
+  // Vlerat e brendshme ruhen në euro; vetëm shfaqja konvertohet në lekë.
+  const v = !explicit && c === 'ALL' ? raw * rateEL() : raw;
   if (c === 'ALL') return v.toLocaleString('sq-AL', { minimumFractionDigits: 0, maximumFractionDigits: 0 }) + ' L';
   return '€' + v.toFixed(2);
 }
@@ -3605,6 +3609,37 @@ const IC = {
 };
 const icon = (n, s=18) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${IC[n] || ''}</svg>`;
 
+// ---------------- Konfigurimi i qëndrueshëm ----------------
+function defaultSettings() {
+  return {
+    currency: 'EUR', euroLek: 98.5, vat: 20, leaveDays: 20,
+    company: { name: 'SOM', nui: '', addr: '' },
+    supervisor: { enabled: true, lastRun: null, runs: 0 },
+    stock: {}
+  };
+}
+function normalizeSettings(value) {
+  const old = value && typeof value === 'object' ? value : {};
+  const d = defaultSettings();
+  const out = Object.assign({}, d, old);
+  const rate = Number(old.euroLek);
+  const vat = Number(old.vat);
+  const leave = Number(old.leaveDays);
+  out.currency = old.currency === 'ALL' ? 'ALL' : 'EUR';
+  out.euroLek = Number.isFinite(rate) && rate > 0 ? rate : d.euroLek;
+  out.vat = Number.isFinite(vat) && vat >= 0 ? vat : d.vat;
+  out.leaveDays = Number.isFinite(leave) && leave >= 0 ? leave : d.leaveDays;
+  out.company = Object.assign({}, d.company, old.company || {});
+  out.supervisor = Object.assign({}, d.supervisor, old.supervisor || {});
+  out.stock = old.stock && typeof old.stock === 'object' ? Object.assign({}, old.stock) : {};
+  return out;
+}
+function settingNumber(key, fallback, minimum) {
+  const n = Number(S && S.settings && S.settings[key]);
+  return Number.isFinite(n) && (minimum === undefined || n >= minimum) ? n : fallback;
+}
+function leaveDaysTotal() { return settingNumber('leaveDays', 20, 0); }
+
 // ---------------- Seed data ----------------
 function seedData() {
   /* Pa të dhëna demo: aplikacioni hapet plotësisht bosh.
@@ -3615,7 +3650,7 @@ function seedData() {
     departments: [], tasks: [], documents: [], purchases: [], vehicles: [], fuel: [],
     equipment: [], templates: [], inspections: [], workOrders: [], notifications: [],
     leave: [], sysorders: [],
-    settings: { currency: 'EUR', euroLek: 98.5, company: { name: 'SOM', nui: '', addr: '' }, leaveDays: 20, stock: {} },
+    settings: defaultSettings(),
     session: { userId: z }, protocolSeq: 0, _cloud: true, _bosh: true
   };
 }
@@ -3626,18 +3661,29 @@ let S;
 try { S = JSON.parse(localStorage.getItem(LS_KEY)) || seedData(); }
 catch (e) { S = seedData(); }
 if (!S || !S.users) S = seedData();
-if (!S.settings) S.settings = { currency:'EUR', euroLek:98.5 };
-if (!S.settings.company) S.settings.company = { name:'SOM', nui:'', addr:'' };
-if (!S.settings.leaveDays) S.settings.leaveDays = 20;
-if (!S.settings.stock) S.settings.stock = {};
+S.settings = normalizeSettings(S.settings);
 if (!S.leave) S.leave = [];
-function save() { try { localStorage.setItem(LS_KEY, JSON.stringify(S)); } catch (e) { toast('⚠️ Memoria plot — provoni foto më të vogla'); } }
+function save() {
+  // Guardrail: çdo ruajtje kalon në normalizim, që një reset/backup i pjesshëm
+  // të mos rikthejë pa dashje monedhën, TVSH-në ose parametrat në default.
+  S.settings = normalizeSettings(S.settings);
+  try { localStorage.setItem(LS_KEY, JSON.stringify(S)); }
+  catch (e) { toast('⚠️ Memoria plot — provoni foto më të vogla'); }
+}
 
 // ---------------- Helpers ----------------
 let currentUserId = S.session?.userId || 'u1';
 // --- pika hyrëse për regjimin në re (SOM) ---
 window.__somVendos = function (id) { currentUserId = id; if (S.session) S.session.userId = id; renderNav = renderNav; };
-window.__somZevendeso = function (nova) { S = nova; currentUserId = nova.session.userId; save(); refresh(); };
+window.__somZevendeso = function (nova) {
+  if (!nova || typeof nova !== 'object') return;
+  const previousSettings = S && S.settings;
+  S = nova;
+  const incomingSettings = nova.settings && typeof nova.settings === 'object' ? nova.settings : {};
+  S.settings = normalizeSettings(Object.assign({}, previousSettings || {}, incomingSettings));
+  currentUserId = nova.session?.userId || currentUserId;
+  save(); refresh();
+};
 window.__somGjendja = function () { return S; };
 let currentView = 'dashboard';
 const me = () => S.users.find(u => u.id === currentUserId) || S.users[0];
@@ -4381,9 +4427,11 @@ function shkarkoKuponP(id) {
 // ---------------- Purchases + OCR ----------------
 let purchaseTab = 'history', purchaseSearch = '';
 function receiptPaperHTML(r) {
+  const vr = vatRate();
+  const vat = r.total - r.total / (1 + vr / 100);
   return `<div class="receipt-paper"><div class="r-head">${esc(r.vendor)}<br><span style="font-weight:400;font-size:11px">${esc(r.address || '')}</span></div>
   ${r.items.map(i => `<div class="r-row"><span>${esc(i.name)} x${i.qty}</span><span>${money(i.price * i.qty)}</span></div>`).join('')}
-  <div class="r-row"><span>TVSH 20%</span><span>${money(r.total * 0.20 / 1.20)}</span></div>
+  <div class="r-row"><span>TVSH ${vr}%</span><span>${money(vat)}</span></div>
   <div class="r-total r-row"><span>TOTALI</span><span>${money(r.total)}</span></div>
   <div style="text-align:center;margin-top:8px;font-size:11px">Data: ${fmtDate(r.date)}<br>*** FALEMINDERIT ***</div></div>`;
 }
@@ -4523,7 +4571,7 @@ async function ocrSavePurchase() {
     ? 'Kuponi u ruajt <b>me skedarin origjinal</b> — u dërgua në radhën e verifikimit'
     : 'Kuponi u ruajt — u dërgua në <b>radhën e verifikimit</b>');
 }
-function vatRate() { return Number((S.settings && S.settings.vat) || 20); }
+function vatRate() { return settingNumber('vat', 20, 0); }
 function vatOf(gross) { return gross - gross / (1 + vatRate() / 100); }
 function netOf(gross) { return gross / (1 + vatRate() / 100); }
 function approvePurchase(id) {
@@ -4553,11 +4601,13 @@ function fuelVehicles() { return S.vehicles; }
 
 function fuelReceiptPaper(f) {
   const v = S.vehicles.find(x => x.id === f.vehicleId) || {};
+  const vr = vatRate();
+  const vat = f.amount - f.amount / (1 + vr / 100);
   return `<div class="receipt-paper">
     <div class="r-head">${esc(f.station || 'Pikë karburanti')}<br><span style="font-weight:400;font-size:11px">${esc(v.plate || '')} · ${esc(v.model || '')}</span></div>
     <div class="r-row"><span>Karburant</span><span>${f.liters} L</span></div>
     <div class="r-row"><span>Çmimi / L</span><span>${money(f.pricePerL || 0)}</span></div>
-    <div class="r-row"><span>TVSH 20%</span><span>${money(f.amount * 0.20 / 1.20)}</span></div>
+    <div class="r-row"><span>TVSH ${vr}%</span><span>${money(vat)}</span></div>
     <div class="r-total r-row"><span>TOTALI</span><span>${money(f.amount)}</span></div>
     ${cur() === 'EUR' ? `<div class="r-row" style="font-size:11px"><span>në lekë</span><span>${money(f.amount * rateEL(), 'ALL')}</span></div>` : `<div class="r-row" style="font-size:11px"><span>në euro</span><span>${money(f.amount / rateEL(), 'EUR')}</span></div>`}
     <div style="text-align:center;margin-top:8px;font-size:11px">Data: ${fmtDate(f.date)}${f.odometer ? '<br>Km: ' + f.odometer.toLocaleString('en-GB') : ''}</div>
@@ -5107,7 +5157,7 @@ function leaveUsed(userId, year, withPending) {
 }
 function leaveBalance(userId) {
   const yr = new Date().getFullYear();
-  const total = Number(S.settings.leaveDays || 20);
+  const total = leaveDaysTotal();
   const used = leaveUsed(userId, yr, false);
   const committed = leaveUsed(userId, yr, true);
   return { total, used, committed, left: Math.max(0, total - committed), free: Math.max(0, total - used) };
@@ -5263,7 +5313,7 @@ function renderSettings() {
         <div class="f"><label>Adresa</label><input type="text" id="cf-addr" value="${esc(c.addr || '')}" ${onlyCoord ? 'disabled' : ''}></div>
       </div>
       <div class="frow">
-        <div class="f"><label>Ditë pushimi në vit</label><input type="number" id="cf-leave" value="${S.settings.leaveDays || 20}" min="0" max="60" ${onlyCoord ? 'disabled' : ''}></div>
+        <div class="f"><label>Ditë pushimi në vit</label><input type="number" id="cf-leave" value="${leaveDaysTotal()}" min="0" max="60" ${onlyCoord ? 'disabled' : ''}></div>
         <div class="f"><label>Kursi: 1 € = ? L</label><input type="number" id="cf-rate" value="${rateEL()}" step="0.1" ${onlyCoord ? 'disabled' : ''}></div>
       </div>
       <div class="frow">
@@ -5301,9 +5351,13 @@ function renderSettings() {
 function saveSettings() {
   if (!isCoord()) { toast('⚠️ Vetëm koordinatori mund të ruajë konfigurimin'); return; }
   S.settings.company = { name: $('#cf-name').value.trim(), nui: $('#cf-nui').value.trim(), addr: $('#cf-addr').value.trim() };
-  S.settings.leaveDays = Number($('#cf-leave').value) || 20;
-  S.settings.euroLek = Number($('#cf-rate').value) || 98.5;
-  S.settings.vat = Number($('#cf-vat').value) || 0;
+  const leave = Number($('#cf-leave').value);
+  const rate = Number($('#cf-rate').value);
+  const vat = Number($('#cf-vat').value);
+  S.settings.leaveDays = Number.isFinite(leave) && leave >= 0 ? leave : 20;
+  S.settings.euroLek = Number.isFinite(rate) && rate > 0 ? rate : 98.5;
+  S.settings.vat = Number.isFinite(vat) && vat >= 0 ? vat : 20;
+  S.settings = normalizeSettings(S.settings);
   S.settings.supervisor = S.settings.supervisor || {};
   S.settings.supervisor.enabled = $('#cf-boss').value === '1';
   save(); refresh();
@@ -5332,7 +5386,8 @@ function importBackup() {
       try {
         const data = JSON.parse(r.result);
         if (!data.users || !data.tasks) throw new Error('format i gabuar');
-        S = data; save(); currentUserId = S.session?.userId || S.users[0].id; refresh();
+        if (typeof window.__somZevendeso === 'function') window.__somZevendeso(data);
+        else { S = data; S.settings = normalizeSettings(S.settings); save(); refresh(); }
         toast('✅ Të dhënat u rikthyen nga kopja');
       } catch (e) { toast('⚠️ Skedari nuk është kopje e vlefshme e SOM'); }
     };
@@ -5949,13 +6004,9 @@ navigate('dashboard');
       notifications: bashko('notifications', db.notifications),
       leave: bashko('leave', db.leave),
       sysorders: bashko('sysorders', db.sysorders),
-      settings: (isCloud && lokale.settings) ? lokale.settings : {
-        currency: 'EUR', euroLek: 98.5,
-        company: { name: 'SOM', nui: '', addr: '' },
-        leaveDays: 20, stock: {}
-      },
+      settings: normalizeSettings(lokale && lokale.settings),
       session: { userId: u.id },
-      protocolSeq: (isCloud && lokale.protocolSeq) || 0,
+      protocolSeq: Number(lokale && lokale.protocolSeq) || 0,
       _cloud: true
     };
 
@@ -6041,23 +6092,8 @@ navigate('dashboard');
        kursin, TVSH-në dhe parametrat e tjerë përsëri në default çdo reload. */
     const lokaleParaResetit = (typeof window.__somGjendja === 'function')
       ? window.__somGjendja() : null;
-    const defaultSettings = {
-      currency: 'EUR', euroLek: 98.5,
-      company: { name: 'SOM', nui: '', addr: '' },
-      leaveDays: 20, stock: {}
-    };
-    let settingsParaResetit = defaultSettings;
-    let protocolSeqParaResetit = 0;
-    try {
-      if (lokaleParaResetit && lokaleParaResetit.settings) {
-        const old = lokaleParaResetit.settings;
-        settingsParaResetit = Object.assign({}, defaultSettings, old, {
-          company: Object.assign({}, defaultSettings.company, old.company || {}),
-          stock: Object.assign({}, defaultSettings.stock, old.stock || {})
-        });
-        protocolSeqParaResetit = Number(lokaleParaResetit.protocolSeq) || 0;
-      }
-    } catch (e) { /* përdor default-et nëse localStorage është i dëmtuar */ }
+    const settingsParaResetit = normalizeSettings(lokaleParaResetit && lokaleParaResetit.settings);
+    const protocolSeqParaResetit = Number(lokaleParaResetit && lokaleParaResetit.protocolSeq) || 0;
 
     if (typeof window.__somZevendeso === 'function') {
       const bosh = {
