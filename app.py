@@ -218,12 +218,17 @@ def _pdf_text_lines(img):
 
 
 def _score(d):
-    """Sa më shumë fusha të plota + bilanci totali = nëntotal + TVSH."""
-    n = sum(1 for f in ('vendor', 'date', 'invoiceNo', 'total', 'subtotal', 'vat') if d.get(f))
+    """Sa më shumë fusha të plota + bilanci total = nëntotal + TVSH.
+
+    Zero është vlerë e vlefshme (p.sh. faturë me TVSH 0%), jo fushë bosh.
+    """
+    n = sum(1 for f in ('vendor', 'date', 'invoiceNo', 'total', 'subtotal', 'vat')
+            if d.get(f) is not None and d.get(f) != '')
     if d.get('items'):
         n += 1
     t, s, v = d.get('total'), d.get('subtotal'), d.get('vat')
-    if t and s and v and abs(t - s - v) < 0.05:
+    if (t is not None and s is not None and v is not None
+            and abs(t - s - v) < 0.05):
         n += 2
     return n
 

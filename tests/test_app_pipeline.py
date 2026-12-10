@@ -1,6 +1,6 @@
 import unittest
 
-from app import _merge_page_results, _ocr_quality, _preprocess_page
+from app import _merge_page_results, _ocr_quality, _preprocess_page, _score
 
 
 class RrjedhaEAppTest(unittest.TestCase):
@@ -50,6 +50,14 @@ class RrjedhaEAppTest(unittest.TestCase):
         full = _ocr_quality([('FATURE 123', 0.95, None)])
         self.assertEqual(empty, 0.0)
         self.assertGreater(full, empty)
+
+    def test_score_numuron_tvsh_zero_si_vlere_te_plote(self):
+        data = {
+            'vendor': 'SIMS TRANSPORT DOOEL', 'date': '2026-12-02',
+            'invoiceNo': '949/2026', 'total': 3500, 'subtotal': 3500,
+            'vat': 0, 'items': [{'name': 'Transport'}],
+        }
+        self.assertEqual(_score(data), 9)
 
 
 if __name__ == '__main__':
