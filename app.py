@@ -84,6 +84,127 @@ def _rasterize(img):
     return out
 
 
+def _ocr_quality(lines):
+    """Vlerëson një kalim OCR pa e futur ende në parser.
+
+    Përdoret vetëm për të vendosur nëse duhet të provohet varianti i
+    normalizuar; nuk zëvendëson confidence e fushave.
+    """
+    if not lines:
+        return 0.0
+    texts = [str(t or '').strip() for t, _, _ in lines if str(t or '').strip()]
+    if not texts:
+        return 0.0
+    scores = [float(s) for _, s, _ in lines]
+    chars = sum(len(t) for t in texts)
+    useful = sum(1 for t in texts if re.search(r'[A-Za-zÀ-ÿ]', t))
+    avg = sum(scores) / len(scores)
+    return round(2.0 * avg + 0.018 * chars + 0.08 * useful + 0.04 * len(texts), 4)
+
+
+def _preprocess_page(page_img):
+    """Krijon një variant më të lexueshëm për skanime/foto të zbehta.
+
+    Varianti ruan të njëjtën madhësi pikselësh, kështu që kutitë e OCR-it
+    mbeten të vlefshme për resplit dhe për parser-in gjeometrik. Në rast
+    gabimi kthehet None dhe përdoret imazhi origjinal.
+    """
+    try:
+        import cv2
+        import numpy as np
+        raw = np.frombuffer(page_img, dtype=np.uint8)
+        bgr = cv2.imdecode(raw, cv2.IMREAD_COLOR)
+        if bgr is None or bgr.size == 0:
+            return None
+        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        # CLAHE rrit kontrastin lokal të skanimeve të zbehta pa ndryshuar
+        # gjeometrinë e tabelës. Deskew/perspektiva do të aktivizohen vetëm
+        # pasi të kemi raste të mjaftueshme të fotografive me kënd.
+        enhanced = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
+
+        ok, encoded = cv2.imencode('.png', enhanced)
+        return encoded.tobytes() if ok else None
+    except Exception:
+        return None
+
+
+def _low_contrast(page_img):
+    """Sinjal i lirë për foto/skanime ku një kalim i dytë ia vlen."""
+    try:
+        import cv2
+        import numpy as np
+        image = cv2.imdecode(np.frombuffer(page_img, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+        if image is None:
+            return False
+        p1, p99 = np.percentile(image, (1, 99))
+        # Devijimi i faqes së plotë është shpesh i ulët vetëm sepse shumica
+        # është letër e bardhë; përdorim diapazonin real të bojës.
+        return float(p99 - p1) < 90.0
+    except Exception:
+        return False
+
+
+def _ocr_page(page_img, ocr):
+    """OCR adaptiv: kalimi origjinal fiton, normalizimi provohet vetëm kur duhet."""
+    def run(image):
+        result, _ = ocr(image)
+        raw_lines = [(t, float(s), b) for b, t, s in (result or [])]
+        return resplit_lines(image, raw_lines, ocr)
+
+    original = run(page_img)
+    texts = sum(len(str(t or '').strip()) for t, _, _ in original)
+    avg = (sum(float(s) for _, s, _ in original) / len(original)) if original else 0.0
+    # Dokumentet e qarta nuk paguajnë një kalim të dytë. Për skanimet e zbehta
+    # provohet vetëm kur leximi është dukshëm i varfër.
+    if original and avg >= 0.82 and texts >= 80 and not _low_contrast(page_img):
+        return page_img, original
+    enhanced_img = _preprocess_page(page_img)
+    if not enhanced_img:
+        return page_img, original
+    enhanced = run(enhanced_img)
+    if _ocr_quality(enhanced) > _ocr_quality(original) + 0.12:
+        return enhanced_img, enhanced
+    return page_img, original
+
+
+def _merge_page_results(results):
+    """Bashkon rezultatet e faqeve pa lidhur kutitë e faqeve me njëra-tjetrën."""
+    results = [r for r in results if isinstance(r, dict)]
+    if not results:
+        return {}
+    if len(results) == 1:
+        return results[0]
+
+    out = dict(max(results, key=_score))
+    out['items'] = []
+    seen = set()
+    for result in results:
+        for item in result.get('items') or []:
+            key = (str(item.get('name') or '').strip().lower(),
+                   item.get('qty'), item.get('unit'), item.get('price'))
+            if key not in seen:
+                seen.add(key)
+                out['items'].append(item)
+    # Fushat e dokumentit kërkohen në të gjitha faqet; totali i faqes së fundit
+    # ka përparësi kur dokumenti është i ndarë në faqe.
+    for field in ('vendor', 'date', 'invoiceNo', 'nuis', 'plate'):
+        for result in results:
+            if result.get(field):
+                out[field] = result[field]
+                break
+    for field in ('total', 'subtotal', 'vat', 'vat_rate', 'liter', 'pricePerL'):
+        for result in reversed(results):
+            if result.get(field) is not None:
+                out[field] = result[field]
+                break
+    out['ocrText'] = '\n'.join(str(r.get('ocrText') or '') for r in results if r.get('ocrText'))
+    out['lineCount'] = sum(int(r.get('lineCount') or 0) for r in results)
+    confidences = [float(r['confidence']) for r in results if r.get('confidence') is not None]
+    if confidences:
+        out['confidence'] = round(sum(confidences) / len(confidences), 3)
+    return out
+
+
 def _pdf_text_lines(img):
     """PDF me tekst të brendshëm → rreshta (saktësi 100%); null nëse tekst i pamjaftueshëm."""
     import io
@@ -415,15 +536,17 @@ def ocr():
         lines = []
         line_pages = []
         page_imgs = []
+        page_results = []
         for pi, page_img in enumerate(_rasterize(img)):
-            page_imgs.append(page_img)
             ocr = get_ocr()
-            result, _ = ocr(page_img)
-            page_lines = [(t, float(s), b) for b, t, s in (result or [])]
-            page_lines = resplit_lines(page_img, page_lines, ocr)
+            used_img, page_lines = _ocr_page(page_img, ocr)
+            page_imgs.append(used_img)
             lines.extend(page_lines)
             line_pages.extend([pi] * len(page_lines))
-        data = parse_receipt(lines)
+            # Parse each faqe veçmas: koordinatat e faqeve nisin nga zero dhe
+            # nuk duhet të përzihen në zbulimin e kolonave të tabelës.
+            page_results.append(parse_receipt(page_lines))
+        data = _merge_page_results(page_results)
         ai_text, ai_imgs = None, None
         from_text = False
         # PDF me tekst të brendshëm: provo edhe atë dhe zgjidh leximin më të saktin
