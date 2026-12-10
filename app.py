@@ -9,6 +9,8 @@ Rrugët:
 import json
 import base64
 import os
+import re
+import difflib
 import traceback
 import urllib.request
 
@@ -223,6 +225,182 @@ def _ai_parse(kind, text=None, images=None):
         return None
 
 
+# --- Pastrim i emrave të artikujve me AI (vetëm emrat) ----------------------
+# Kur ndarja lokale e hapësirave nuk mjafton (në rreshtin e emrit mbeten boshllëqe
+# boje pa hapësirë), dërgohet imazhi i faqes + emrat te Gemini. Pranohen vetëm emrat
+# që ruajnë të njëjtat shkronja (ndryshojnë hapësirat, ose korrigjohet një shkronjë
+# e lexuar gabim nga OCR) dhe vetëm kur hapësirat e shtuara janë mbi boshllëqe boje
+# të imazhit; sasitë, njësitë, çmimet dhe fushat e tjera nuk preken kurrë.
+AI_NAMES_PROMPT = (
+    "You clean product names that an OCR engine read from an invoice or receipt image. "
+    "Input: a JSON array of names exactly as OCR read them; some words may be glued together "
+    "(for example \"FILMDORE2.5KG\" for \"FILM DORE 2.5 KG\"). "
+    "Look at the image and return the SAME names with the spaces restored between words, "
+    "exactly as written on the document. "
+    "Rules: keep the same order and the same number of names; never translate; never add or "
+    "remove words; keep every character as OCR read it, except that you may correct a single "
+    "character when the image clearly shows an OCR misread (0/O, 1/I/l, 5/S); do not remove "
+    "spaces that are already there; insert a space only where the image clearly shows a gap "
+    "between two separate words; if a name is a single word, return it unchanged and never "
+    "split a word into parts; if you are not sure, return the name unchanged. "
+    "Return ONLY a JSON array of strings, no markdown."
+)
+
+
+def _ai_parse_names(names, images):
+    """Gemini -> listë emrash të pastruar (të njëjtës gjatësie si `names`) ose None."""
+    key = (os.environ.get('GEMINI_API_KEY') or '').strip()
+    if not key or not names:
+        return None
+    model = (os.environ.get('GEMINI_MODEL') or 'gemini-2.5-flash').strip()
+    parts = []
+    for im in (images or [])[:3]:
+        mime = 'image/png' if im.startswith(b'\x89PNG') else 'image/jpeg'
+        parts.append({'inline_data': {'mime_type': mime,
+                                      'data': base64.b64encode(im).decode('ascii')}})
+    parts.append({'text': 'NAMES (JSON array): ' + json.dumps(names, ensure_ascii=False)})
+    body = {
+        'system_instruction': {'parts': [{'text': AI_NAMES_PROMPT}]},
+        'contents': [{'parts': parts}],
+        'generationConfig': {'response_mime_type': 'application/json', 'temperature': 0},
+    }
+    url = ('https://generativelanguage.googleapis.com/v1beta/models/'
+           + model + ':generateContent?key=' + key)
+    req = urllib.request.Request(url, data=json.dumps(body).encode('utf-8'),
+                                 headers={'Content-Type': 'application/json'})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            resp = json.loads(r.read().decode('utf-8'))
+        txt = resp['candidates'][0]['content']['parts'][0]['text'].strip()
+        if txt.startswith('```'):
+            txt = txt.strip('`').split('\n', 1)[-1].rsplit('```', 1)[0].strip()
+        out = json.loads(txt)
+        if isinstance(out, dict):               # disa modele e mbështjellin: {"names": [...]}
+            out = out.get('names') or out.get('items') or out.get('result')
+        if not isinstance(out, list) or len(out) != len(names):
+            return None
+        return [str(x) for x in out]
+    except Exception:
+        traceback.print_exc()
+        return None
+
+
+def _name_ok_ai(old, new, max_spaces):
+    """Emri i AI-t pranohet vetëm nëse ruan shkronjat (ose zëvendëson një të vetme) dhe nuk heq hapësira."""
+    new = ' '.join(str(new).split())
+    if not new or len(new) > 60:
+        return None
+    if new.count(' ') < old.count(' '):         # hapësirat ekzistuese ruhen
+        return None
+    if new.count(' ') > max(old.count(' '), max_spaces):   # jo më shumë ndarje se boshllëqet në imazh
+        return None
+    a = re.sub(r'\s+', '', old).lower()
+    b = re.sub(r'\s+', '', new).lower()
+    if a == b:                                  # vetëm hapësira të shtuara
+        return new
+    if len(a) != len(b):                        # korrigjim vetëm me zëvendësim shkronje
+        return None
+    same = sum(m.size for m in difflib.SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks())
+    if same < len(a) - 1:                       # më shumë se një shkronjë e ndryshuar
+        return None
+    return new
+
+
+def _space_bounds(s):
+    """Kufijtë e hapësirave të brendshme: sa shkronja (pa hapësira) ka majtas secilës hapësire."""
+    out, n = set(), 0
+    for i, ch in enumerate(s):
+        if ch.isspace():
+            if 0 < i < len(s) - 1:
+                out.add(n)
+        else:
+            n += 1
+    return out
+
+
+def _gap_at(i, c, info):
+    """A bie boshllëku me qendër `c` në kufirin pas shkronjës së i-të të emrit?
+    Pozicionet e shkronjave nga recognizer-i dalin pak majtas (≤ ~0.2h), ndaj dritarja është asimetrike."""
+    m = (info['xs'][i - 1] + info['xs'][i]) / 2.0
+    return m - 0.13 * info['h'] <= c <= m + 0.35 * info['h']
+
+
+def _spaces_at_gaps(old, new, info):
+    """Hapësirat ekzistuese ruhen; çdo hapësirë e shtuar nga AI duhet të jetë mbi boshllëk boje."""
+    o = re.sub(r'\s+', '', old).lower()
+    n = re.sub(r'\s+', '', new).lower()
+    if len(o) != len(n) or len(o) != len(info['xs']):
+        return False
+    keep = _space_bounds(old)
+    new_b = _space_bounds(new)
+    if not keep <= new_b:
+        return False                            # asnjë hapësirë ekzistuese nuk hiqet
+    for i in new_b - keep:
+        if not any(_gap_at(i, c, info) for _k, c, _w in info['gaps']):
+            return False
+    return True
+
+
+def _ai_fix_names(data, lines, line_pages, page_imgs, ocr):
+    """Pastron me AI vetëm emrat e artikujve që mbeten të ngjitur pas ndarjes lokale."""
+    try:
+        items = data.get('items') or []
+        if not items or not (os.environ.get('GEMINI_API_KEY') or '').strip():
+            return data
+        from ocr_engine import word_gaps, name_gaps, page_bgr
+        cand, pages, bgrs = [], [], {}
+        for k, it in enumerate(items):
+            nm = (it.get('name') or '').strip()
+            if not nm:
+                continue
+            idx = next((i for i, (t, _s, _b) in enumerate(lines) if t.strip() == nm), None)
+            if idx is None:
+                idx = next((i for i, (t, _s, _b) in enumerate(lines) if nm in t), None)
+            if idx is None or idx >= len(line_pages):
+                continue
+            t, _s, b = lines[idx]
+            pg = line_pages[idx]
+            if pg >= len(page_imgs):
+                continue
+            if pg not in bgrs:
+                bgrs[pg] = page_bgr(page_imgs[pg], ocr)   # dekodohet një herë për faqe
+            gaps = word_gaps(page_imgs[pg], b, ocr, bgr=bgrs[pg])
+            if gaps <= t.count(' '):             # rreshti nuk ka boshllëqe pa hapësirë
+                continue
+            info = name_gaps(page_imgs[pg], b, t, nm, ocr, bgr=bgrs[pg])
+            if info is None:                     # pa pozicione shkronjash: mbetet numërimi i rreshtit
+                bounds = None
+            else:
+                if len(info['xs']) != len(re.sub(r'\s+', '', nm)):
+                    continue                     # pozicionet e shkronjave nuk përputhen me emrin
+                old_b = _space_bounds(nm)
+                if all(any(_gap_at(s, c, info) for s in old_b) for _k, c, _w in info['wide']):
+                    continue                     # boshllëqet e gjera brenda emrit kanë tashmë hapësirë
+                bounds = info
+            if pg not in pages:
+                if len(pages) >= 3:
+                    continue
+                pages.append(pg)
+            cand.append((k, nm, gaps if bounds is None else len(bounds['gaps']), bounds))
+        if not cand:
+            return data
+        fixed = _ai_parse_names([c[1] for c in cand], [page_imgs[p] for p in pages])
+        if not fixed:
+            return data
+        changed = 0
+        for (k, nm, max_sp, bounds), nw in zip(cand, fixed):
+            ok = _name_ok_ai(nm, nw, max_sp)
+            if ok and ok != nm and (bounds is None or _spaces_at_gaps(nm, ok, bounds)):
+                items[k]['name'] = ok
+                changed += 1
+        if changed:
+            data['aiNames'] = True
+        return data
+    except Exception:
+        traceback.print_exc()
+        return data
+
+
 @app.route('/api/ocr', methods=['POST', 'OPTIONS'])
 def ocr():
     if request.method == 'OPTIONS':
@@ -235,27 +413,34 @@ def ocr():
             return _json({'ok': False, 'error': 'Nuk u gjet imazhi'}, 400)
 
         lines = []
+        line_pages = []
         page_imgs = []
-        for page_img in _rasterize(img):
+        for pi, page_img in enumerate(_rasterize(img)):
             page_imgs.append(page_img)
             ocr = get_ocr()
             result, _ = ocr(page_img)
             page_lines = [(t, float(s), b) for b, t, s in (result or [])]
-            lines.extend(resplit_lines(page_img, page_lines, ocr))
+            page_lines = resplit_lines(page_img, page_lines, ocr)
+            lines.extend(page_lines)
+            line_pages.extend([pi] * len(page_lines))
         data = parse_receipt(lines)
         ai_text, ai_imgs = None, None
+        from_text = False
         # PDF me tekst të brendshëm: provo edhe atë dhe zgjidh leximin më të saktin
         if img.startswith(b'%PDF'):
             tlines = _pdf_text_lines(img)
             if tlines:
                 d2 = parse_receipt(tlines)
                 if _score(d2) >= _score(data):   # teksti i PDF-it është i saktë: barazim → ai fiton
-                    data = d2
+                    data, from_text = d2, True
                 ai_text = '\n'.join(t for t, _, _ in tlines)
             else:
                 ai_imgs = page_imgs
         else:
             ai_imgs = page_imgs
+        # Emrat e artikujve që mbeten të ngjitur: pastrim vetëm për emrat me AI
+        if not from_text and _score(data) >= 8:
+            data = _ai_fix_names(data, lines, line_pages, page_imgs, get_ocr())
         # Kuptim inteligjent (Gemini): vetëm kur lokalja nuk e kupton dokumentin
         if _score(data) < 8:
             ai = _ai_parse(kind, text=ai_text, images=ai_imgs)
