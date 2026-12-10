@@ -4,7 +4,7 @@
 OCR i vërtetë për SOM — lexon kupon/faturë nga foto dhe kthen të dhëna të strukturuara.
 Përdor RapidOCR (ONNX, offline) + parser heuristic shqip/anglisht.
 """
-import io, re, json, base64, bisect, difflib
+import io, re, json, base64, bisect, difflib, unicodedata
 import numpy as np
 from rapidocr_onnxruntime import RapidOCR
 
@@ -42,6 +42,8 @@ def _clean(t):
 
 def _money_list(t):
     """Të gjitha vlerat monetare në tekst, të renditura (p.sh. rreshti i totaleve)."""
+    # Përmasa si "15.5 X 0.80" nuk janë dy vlera monetare.
+    t = re.sub(r'\d+(?:[.,]\d+)?\s*[xX×*]\s*\d+(?:[.,]\d+)?', ' ', t)
     cands = re.findall(
         r'\b\d{1,3}(?: \d{3})+[.,]\d{1,2}\b'
         r'|\b\d{1,3}(?:[.,]\d{3})+[.,]\d{1,2}\b'
@@ -65,6 +67,358 @@ INV_RE      = re.compile(r'(?:fatura?|invoice|kupon|fiskale|num[eë]?ri)\b[^\d]{
 NUIS_RE     = re.compile(r'\b([A-Z]\d{8}[A-Z0-9])\b')
 
 
+# ---------- Zbulimi gjeometrik i tabelës ----------
+# OCR-i kthen rreshta, jo kolona. Në faturat e skanuara kjo humbet lidhjen mes
+# "10 cop", çmimit dhe vlerës së rreshtit. Këtu përdoren kutitë e OCR-it vetëm
+# për tabelën: titujt japin ankorat e kolonave dhe numrat e rreshtit lidhen me
+# ankorën më të afërt. Parser-i tekstual më poshtë mbetet fallback për faturat
+# pa kuti ose pa tituj.
+_TABLE_ROLE_TERMS = {
+    'description': ('pershkrim', 'description', 'product', 'article', 'artikull',
+                    'itemname', 'item', 'emertim', 'mallit', 'sherbim'),
+    'unit': ('njesiaematjes', 'njesi', 'unitofmeasure', 'unit', 'uom', 'um', 'measure',
+             'matjes', 'unidad'),
+    'qty': ('sasia', 'quantity', 'qty', 'quantita', 'cantidad', 'cant', 'numberofunits'),
+    'unit_price': ('cmimipernjesi', 'cmimunitar', 'cmim', 'unitprice', 'unitcost',
+                   'priceperunit', 'price', 'cost', 'prixunitaire', 'prezzounitario'),
+    'net': ('vleftapatvsh', 'vlerapatvsh', 'vleftapavtsh', 'vlerapavtsh',
+            'netamount', 'netvalue', 'amountwithoutvat', 'exclvat', 'netto', 'net'),
+    'vat': ('vleftaetvsh', 'vleratvsh', 'vatamount', 'taxamount', 'tvshamount',
+            'vat', 'tax', 'tvsh'),
+    'gross': ('vleftametvsh', 'vlerametvsh', 'amountinclvat', 'totalinclvat',
+              'grossamount', 'totalamount', 'grandtotal', 'eindtotaal'),
+}
+_TABLE_STRUCTURAL = frozenset(_TABLE_ROLE_TERMS)
+_TABLE_SUMMARY_WORDS = ('shuma', 'totali', 'total', 'subtotal', 'grandtotal',
+                        'eindtotaal', 'amountdue', 'totaletvsh')
+
+
+def _fold_key(value):
+    """Kthen tekstin në çelës krahasimi pa thekse, hapësira ose shenja."""
+    value = unicodedata.normalize('NFKD', str(value or ''))
+    value = ''.join(ch for ch in value if not unicodedata.combining(ch))
+    return re.sub(r'[^a-z0-9]+', '', value.lower().replace('ë', 'e'))
+
+
+def _box_stats(box):
+    """Kthen kufijtë dhe qendrën e kutisë së OCR-it, ose None për kuti të pavlefshme."""
+    if box is None:
+        return None
+    try:
+        pts = [(float(p[0]), float(p[1])) for p in box if len(p) >= 2]
+        if len(pts) < 2:
+            return None
+        x0, x1 = min(p[0] for p in pts), max(p[0] for p in pts)
+        y0, y1 = min(p[1] for p in pts), max(p[1] for p in pts)
+        if x1 <= x0 or y1 <= y0:
+            return None
+        return {'x0': x0, 'x1': x1, 'y0': y0, 'y1': y1,
+                'cx': (x0 + x1) / 2.0, 'cy': (y0 + y1) / 2.0,
+                'w': x1 - x0, 'h': y1 - y0}
+    except Exception:
+        return None
+
+
+def _table_roles(text):
+    """Gjen rolet e mundshme të një titulli kolone."""
+    key = _fold_key(text)
+    roles = set()
+    if any(term in key for term in _TABLE_ROLE_TERMS['description']):
+        roles.add('description')
+    if any(term in key for term in _TABLE_ROLE_TERMS['qty']):
+        roles.add('qty')
+    # "çmimi për njësi" përmban edhe fjalën njësi, por është çmim, jo kolona njësi.
+    if any(term in key for term in _TABLE_ROLE_TERMS['unit_price']):
+        roles.add('unit_price')
+    elif any(term in key for term in _TABLE_ROLE_TERMS['unit']):
+        roles.add('unit')
+    for role in ('net', 'vat', 'gross'):
+        terms = _TABLE_ROLE_TERMS[role]
+        if role == 'vat':
+            # TVSH-ja në "Vlefta pa/me TVSH" i përket netos/gross-it,
+            # jo një kolone të veçantë TVSH.
+            terms = tuple(term for term in terms if term != 'tvsh')
+            if key == 'tvsh':
+                roles.add('vat')
+        if any(term in key for term in terms):
+            roles.add(role)
+    # Shumë formate përdorin vetëm "Total" për kolonën me TVSH.
+    if key in ('total', 'totali', 'amount'):
+        roles.add('gross')
+    return roles
+
+
+def _table_number(text):
+    """Lexon një qelizë numerike të tabelës, pa marrë numrat e emrit të artikullit."""
+    s = str(text or '').strip()
+    # Monedha mund të jetë në të njëjtën kuti (p.sh. "55,833 L").
+    s = re.sub(r'(?i)\b(?:all|lek|eur|euro|usd|gbp|l)\b', '', s).strip()
+    # Një numër i ngjitur me shkronja (p.sh. 1750m në përshkrim) nuk është
+    # qelizë numerike; njësitë me hapësirë lejohen pas heqjes së monedhës.
+    if re.search(r'\d[A-Za-zÀ-ÿ]', s):
+        return None
+    # Përmasat në përshkrim nuk janë qeliza çmimi.
+    s = re.sub(r'\d+(?:[.,]\d+)?\s*[xX×*]\s*\d+(?:[.,]\d+)?', ' ', s)
+    if not s or '/' in s or ':' in s:
+        return None
+    vals = re.findall(r'(?<![A-Za-z])[-+]?\d[\d\s.,]*(?![A-Za-z])', s)
+    if len(vals) != 1:
+        return None
+    token = vals[0].strip(' .,')
+    if not token:
+        return None
+    return _num(token)
+
+
+def _table_name_ok(text):
+    """Kontroll minimal për tekstin e përshkrimit të një rreshti."""
+    s = ' '.join(str(text or '').split()).strip(' .:-')
+    key = _fold_key(s)
+    if not (2 <= len(s) <= 120 and len(re.findall(r'[A-Za-zÀ-ÿ]', s)) >= 3):
+        return False
+    if any(word in key for word in (
+            'sasia', 'njesia', 'cmimi', 'vlefta', 'tvsh', 'subtotal', 'totali',
+            'shuma', 'fature', 'invoice', 'pershkrim', 'skonto')):
+        return False
+    if DATE_RE.search(s) or NUIS_RE.search(s.replace(' ', '')):
+        return False
+    # "PET 15.5*0.70" është emër me përmasë, jo vlerë monetare.
+    probe = re.sub(r'\d+(?:[.,]\d+)?\s*[xX×*]\s*\d+(?:[.,]\d+)?', ' ', s)
+    if _table_number(probe) is not None and not re.search(r'[A-Za-zÀ-ÿ]', probe):
+        return False
+    return True
+
+
+def _table_summary_key(text):
+    key = _fold_key(text)
+    return any(word in key for word in _TABLE_SUMMARY_WORDS)
+
+
+def _table_extract(lines):
+    """Zbulon kolonat, rreshtat, artikujt dhe totalet nga kutitë e OCR-it.
+
+    Kthen dict bosh kur tabela nuk ka sinjal të mjaftueshëm. Kjo është e
+    qëllimshme: në atë rast parser-i ekzistues dhe porta e AI-së vazhdojnë të
+    punojnë si më parë.
+    """
+    objs = []
+    for idx, (text, score, box) in enumerate(lines):
+        text = _clean(text)
+        st = _box_stats(box)
+        if text and st:
+            obj = dict(st, idx=idx, text=text, score=float(score))
+            obj['roles'] = _table_roles(text)
+            objs.append(obj)
+    if len(objs) < 3:
+        return {}
+    heights = [o['h'] for o in objs if o['h'] > 1]
+    if not heights:
+        return {}
+    med_h = float(np.median(heights))
+    # Kutitë dummy të PDF-së me tekst të brendshëm kanë zakonisht madhësi 1x1;
+    # ato nuk duhen përdorur si koordinata reale.
+    if med_h < 3 or max(o['x1'] for o in objs) - min(o['x0'] for o in objs) < 40:
+        return {}
+
+    headers = [o for o in objs if o['roles'] & _TABLE_STRUCTURAL]
+    if not headers:
+        return {}
+    headers.sort(key=lambda o: (o['cy'], o['x0']))
+    window = max(80.0, 5.0 * med_h)
+    seed = None
+    seed_group = []
+    for candidate in headers:
+        group = [o for o in headers if abs(o['cy'] - candidate['cy']) <= window]
+        roles = set().union(*(o['roles'] for o in group)) if group else set()
+        if len(roles & _TABLE_STRUCTURAL) >= 3 and ('qty' in roles or 'unit_price' in roles):
+            seed, seed_group = candidate, group
+            break
+    if seed is None:
+        return {}
+
+    # Titujt me dy rreshta (p.sh. "Çmimi për njësi" / "pa TVSH") janë pjesë
+    # e të njëjtit bllok; përmbledhja poshtë tabelës është jashtë këtij kufiri.
+    header_ceiling = seed['cy'] + max(60.0, 3.0 * med_h)
+    header_floor = seed['cy'] - max(2.0 * med_h, 20.0)
+    header_group = [o for o in headers
+                    if header_floor <= o['cy'] <= header_ceiling
+                    and (not _table_summary_key(o['text'])
+                         or abs(o['cy'] - seed['cy']) <= max(2.5 * med_h, 30.0))]
+    roles_present = set().union(*(o['roles'] for o in header_group))
+    if len(roles_present & _TABLE_STRUCTURAL) < 3:
+        return {}
+    anchors = {}
+    for role in _TABLE_STRUCTURAL:
+        xs = [o['cx'] for o in header_group if role in o['roles']]
+        if xs:
+            anchors[role] = float(np.median(xs))
+    numeric_roles = [r for r in ('qty', 'unit_price', 'net', 'vat', 'gross') if r in anchors]
+    if 'qty' not in anchors or len(numeric_roles) < 2:
+        return {}
+    header_bottom = max(o['y1'] for o in header_group)
+    data = [o for o in objs if o['cy'] >= header_bottom - max(2.0, 0.3 * med_h)]
+    if not data:
+        return {}
+
+    def value_role(obj):
+        if not numeric_roles:
+            return None
+        return min(numeric_roles, key=lambda r: abs(obj['cx'] - anchors[r]))
+
+    summary_labels = [o for o in data if _table_summary_key(o['text'])]
+    summary_y = min((o['cy'] for o in summary_labels), default=None)
+    if summary_y is None:
+        row_data = data
+    else:
+        # Mos e përdor rreshtin "Shuma" si artikull; vlerat e tij lexohen më poshtë.
+        row_data = [o for o in data if o['cy'] < summary_y - max(1.0, 0.15 * med_h)]
+
+    number_cache = {}
+    for o in data:
+        number_cache[o['idx']] = _table_number(o['text'])
+
+    # Sasia është sinjali më i mirë për një rresht artikulli. Rreshti i emrit
+    # mund të jetë pak më lart, prandaj përdorim një dritare rreth saj.
+    qty_cells = [o for o in row_data
+                 if number_cache[o['idx']] is not None and value_role(o) == 'qty'
+                 and number_cache[o['idx']] is not None and number_cache[o['idx']] > 0]
+    qty_cells.sort(key=lambda o: o['cy'])
+    row_tol = max(2.3 * med_h, 18.0)
+
+    def row_owner(obj):
+        """Lidh një kuti me sasinë e rreshtit; emri zakonisht është sipër saj."""
+        if not qty_cells:
+            return None
+        # Përshkrimi i rreshtit të dytë mund të jetë më afër sasisë së parë
+        # për shkak të fontit të vogël; zgjidh sasinë e parë poshtë tij.
+        below = [q for q in qty_cells if q['cy'] >= obj['cy'] - 0.4 * med_h]
+        if below:
+            q = min(below, key=lambda x: x['cy'])
+            if q['cy'] - obj['cy'] <= row_tol:
+                return q['idx']
+        q = min(qty_cells, key=lambda x: abs(x['cy'] - obj['cy']))
+        return q['idx'] if abs(q['cy'] - obj['cy']) <= row_tol else None
+
+    item_rows = []
+    for q in qty_cells:
+        group = [o for o in row_data if row_owner(o) == q['idx']]
+        name_candidates = []
+        for o in group:
+            if o['idx'] == q['idx'] or number_cache[o['idx']] is not None:
+                continue
+            if o['roles'] & _TABLE_STRUCTURAL:
+                continue
+            if _table_name_ok(o['text']):
+                # Njësia e shkurtër (p.sh. "R", "KG", "COP") nuk është emër.
+                if len(o['text'].strip()) <= 8 and 'unit' in anchors:
+                    if abs(o['cx'] - anchors['unit']) <= max(25.0, 2.5 * med_h):
+                        continue
+                if 'unit_price' in anchors and o['cx'] > anchors['unit_price'] + row_tol:
+                    continue
+                name_candidates.append(o)
+        if not name_candidates:
+            continue
+        # Nëse OCR-i e ndau përshkrimin në disa kuti, zgjidhet teksti më i plotë;
+        # bashkimi i kutive bëhet vetëm kur janë në të njëjtën vijë.
+        name_candidates.sort(key=lambda o: (-len(o['text']), o['x0']))
+        name_obj = name_candidates[0]
+        name = re.sub(r'^\s*\d{1,3}[.)-]?\s+', '', name_obj['text']).strip(' .:-')
+        if not _table_name_ok(name):
+            continue
+
+        values = {}
+        for o in group:
+            val = number_cache[o['idx']]
+            if val is None:
+                continue
+            role = value_role(o)
+            if role is None:
+                continue
+            # Në të njëjtën kolonë ruaj qelizën më pranë qendrës së sasisë.
+            old = values.get(role)
+            distance = abs(o['cy'] - q['cy'])
+            if old is None or distance < old[1]:
+                values[role] = (val, distance)
+        qty = number_cache[q['idx']]
+        price = values.get('unit_price', (None, 0))[0]
+        net = values.get('net', (None, 0))[0]
+        vat = values.get('vat', (None, 0))[0]
+        gross = values.get('gross', (None, 0))[0]
+        if price is None:
+            base = net if net is not None else gross
+            if base is not None and qty:
+                price = base / qty
+        if price is None or price < 0:
+            continue
+
+        unit = None
+        unit_candidates = []
+        for o in group:
+            if any(ch.isdigit() for ch in o['text']) or not re.search(r'[A-Za-zÀ-ÿ]', o['text']):
+                continue
+            if o is name_obj or len(o['text'].strip()) > 20:
+                continue
+            if 'unit' in anchors:
+                unit_candidates.append((abs(o['cx'] - anchors['unit']), o['text'].strip()))
+        if unit_candidates:
+            unit = min(unit_candidates, key=lambda x: x[0])[1]
+
+        item = {'name': name, 'qty': qty, 'unit': unit,
+                'price': round(price, 4)}
+        item_rows.append({'item': item, 'net': net, 'vat': vat, 'gross': gross})
+
+    # Vlerat e rreshtit janë burim i mirë për përmbledhjen, por përparësi kanë
+    # vlerat e shtypura në rreshtin "Shuma".
+    summary = {}
+    summary_tol = max(2.5 * med_h, 30.0)
+    for label in summary_labels:
+        nearby = [o for o in data if abs(o['cy'] - label['cy']) <= summary_tol]
+        for role in numeric_roles:
+            vals = [(abs(o['cy'] - label['cy']), number_cache[o['idx']], o)
+                    for o in nearby if number_cache[o['idx']] is not None
+                    and value_role(o) == role]
+            if vals:
+                vals.sort(key=lambda x: x[0])
+                summary.setdefault(role, vals[0][1])
+        key = _fold_key(label['text'])
+        # Në disa fatura "Total TVSH" ka vlerën në kolonën e majtë, jo nën
+        # ankorën TVSH; lidhja me etiketën është më e besueshme në atë rast.
+        if 'tvsh' in key and 'vat' not in summary:
+            vals = [(abs(o['cx'] - label['cx']), number_cache[o['idx']])
+                    for o in nearby if number_cache[o['idx']] is not None]
+            if vals:
+                summary['vat'] = min(vals, key=lambda x: x[0])[1]
+        if ('totali' in key or key in ('total', 'grandtotal', 'amountdue')):
+            vals = [number_cache[o['idx']] for o in nearby
+                    if number_cache[o['idx']] is not None]
+            if vals:
+                summary['gross'] = max(vals)
+
+    net = summary.get('net')
+    vat = summary.get('vat')
+    gross = summary.get('gross')
+    if net is None:
+        vals = [r['net'] for r in item_rows if r['net'] is not None]
+        net = round(sum(vals), 4) if vals else None
+    if vat is None:
+        vals = [r['vat'] for r in item_rows if r['vat'] is not None]
+        vat = round(sum(vals), 4) if vals else None
+    if gross is None:
+        vals = [r['gross'] for r in item_rows if r['gross'] is not None]
+        gross = round(sum(vals), 4) if vals else None
+    if net is None and gross is not None and vat is not None and gross >= vat:
+        net = round(gross - vat, 4)
+    if vat is None and gross is not None and net is not None and gross >= net:
+        vat = round(gross - net, 4)
+
+    if not item_rows and not any(v is not None for v in (net, vat, gross)):
+        return {}
+    return {'items': [r['item'] for r in item_rows[:50]],
+            'subtotal': net, 'vat': vat, 'total': gross,
+            'vat_rate': (round(vat / net * 100) if vat is not None and net else None),
+            'header_roles': sorted(roles_present)}
+
+
 def parse(lines):
     """lines = [(tekst, score, box), ...] -> dict i strukturuar"""
     texts = [( _clean(t), s, b) for t, s, b in lines if _clean(t)]
@@ -85,7 +439,8 @@ def parse(lines):
         r'^(rr\.?\s|rr\.?$|rruga|adresa|str\.?\s|str\.?$|rrethi|komuna|fshati|'
         r'lagjja|zona\s|bashkia|ap\.\s*\d|p\.\s*\d|shk\.\s*\d|tiran[ëe]\b|'
         r'tel\.?[\s\d]|telefon|fax|www\.|https?://|[\w.+-]+@)'
-        r'|\b(vlefta|vlera|sasia|çmimi|cmimi|njesia|njësia|pershkrimi)\b')
+        r'|\b(vlefta|vlera|sasia|çmimi|cmimi|njesia|njësia|pershkrimi|'
+        r'data|nipt|ora|monedha|adresa|telefoni|email|web)\b')
     def _vendor_ok(t):
         tl = t.lower().strip()
         if not (bool(re.search(r'[A-Za-z]{3}', t)) and not DATE_RE.search(t)
@@ -111,6 +466,23 @@ def parse(lines):
             if cand and _vendor_ok(cand):
                 out['vendor'] = cand
                 break
+
+    # Logoja mund të jetë e ngjitur ose e ndarë gabimisht nga resplit, ndërsa
+    # domain-i i email-it/web-it e jep emrin pa dykuptimësi (ARGOPA K → ARGOPAK).
+    if not out['vendor']:
+        domains = []
+        for t, _, _ in texts:
+            m = re.search(r'(?:@|\bwww\.)\s*([a-z0-9][a-z0-9-]{1,40})\s*\.', t, re.I)
+            if m:
+                domains.append(_fold_key(m.group(1)))
+        for domain in domains:
+            matches = [(len(re.findall(r'\s+', t)), i, t) for i, (t, _, _) in enumerate(texts)
+                       if _vendor_ok(t) and _fold_key(t) == domain]
+            if matches:
+                matches.sort(key=lambda x: (x[0], x[1]))
+                out['vendor'] = matches[0][2]
+                break
+
     # Emër firmë me shërbim ligjor (SHPK etj.) — sinjali më i fortë, kërkohet i pari.
     # Kufizohet te fillimi i dokumentit (seksioni i bankave është në fund — jo furnitor).
     for t, s, b in texts[:25]:
@@ -160,18 +532,29 @@ def parse(lines):
         except ValueError:
             pass
     if out['date'] is None:
-        for t, _, _ in texts:
-            m = DATE_RE.search(t)
-            if m:
-                d, mo, y = m.group(1), m.group(2), m.group(3)
-                if len(y) == 2:
-                    y = ('20' if int(y) < 70 else '19') + y
-                try:
-                    if 1 <= int(d) <= 31 and 1 <= int(mo) <= 12:
-                        out['date'] = f"{y}-{int(mo):02d}-{int(d):02d}"
-                        break
-                except ValueError:
-                    pass
+        # Përparësi ka etiketa e datës së faturës; "Af. Pagesës" dhe
+        # "Ora e furnizimit" nuk duhet ta zëvendësojnë atë.
+        date_values = []
+        for i, (t, _, _) in enumerate(texts):
+            key = _fold_key(t)
+            if not (key in ('data', 'date', 'datum') or key.startswith('data')):
+                continue
+            for tt, _, _ in texts[i:i + 4]:
+                m = DATE_RE.search(tt)
+                if m:
+                    date_values.append(m)
+                    break
+        candidates = date_values or [m for t, _, _ in texts if (m := DATE_RE.search(t))]
+        for m in candidates:
+            d, mo, y = m.group(1), m.group(2), m.group(3)
+            if len(y) == 2:
+                y = ('20' if int(y) < 70 else '19') + y
+            try:
+                if 1 <= int(d) <= 31 and 1 <= int(mo) <= 12:
+                    out['date'] = f"{y}-{int(mo):02d}-{int(d):02d}"
+                    break
+            except ValueError:
+                pass
 
     # --- Numri i faturës / NUIS ---
     # Etiketë "numri i faturës" → vlera në të njëjtin ose rreshtat pasardhës
@@ -179,7 +562,7 @@ def parse(lines):
         for i, (t, _, _) in enumerate(texts):
             tl = t.lower()
             if not (re.search(r'num\w*\s*i\s*fatur', tl)
-                    or re.match(r'^\s*nr\.?\s*fatur\w*', tl)):   # "Nr. Fature" (Financa 5.0)
+                    or re.match(r'^\s*nr\.?\s*(?:i\s*)?fatur\w*', tl)):   # "Nr. Fature" / "Nr i Fatures"
                 continue
             for tt, _, _ in texts[i:i + 16]:
                 if DATE_RE.search(tt) or ISO_DATE_RE.search(tt):
@@ -205,6 +588,8 @@ def parse(lines):
     # (kurrë numri i NUIS-it, datës, ose numrit të faturës)
     def _money_in(t):
         """Kthen numrin monetar në rresht: 52,740.00 / 1.234,56 / 12.50 (jo numra ID)."""
+        # Përshkrimi mund të ketë përmasa me pikë dhe presje; ato nuk janë çmime.
+        t = re.sub(r'\d+(?:[.,]\d+)?\s*[xX×*]\s*\d+(?:[.,]\d+)?', ' ', t)
         cands = re.findall(
             r'\b\d{1,3}(?: \d{3})+[.,]\d{1,2}\b'
             r'|\b\d{1,3}(?:[.,]\d{3})+[.,]\d{1,2}\b'
@@ -327,7 +712,13 @@ def parse(lines):
     # --- Litrat (për karburant) ---
     m = LITERS_RE.search(full)
     if m:
-        out['liter'] = _num(m.group(1))
+        # Në faturat e blerjes "L" shpesh është Lek, jo litër. Një "L"
+        # e vetme pranohet vetëm kur dokumenti ka sinjale karburanti; "litra"
+        # dhe "ltr" janë të qarta edhe pa këtë sinjal.
+        fuel_hint = bool(re.search(r'karbur|fuel|diesel|benzin|gazoil|lit[eë]r|station', low, re.I))
+        explicit_liter = bool(re.search(r'\b(?:lt|litra|ltr)\b', m.group(0), re.I))
+        if fuel_hint or explicit_liter:
+            out['liter'] = _num(m.group(1))
     # çmimi për litër
     m = re.search(r'(\d[.,]\d{2,3})\s*(?:€|eur)?\s*(?:/|per|për)\s*(?:l|lt|lit[ëe]r)', full, re.I)
     if m:
@@ -363,6 +754,16 @@ def parse(lines):
         if _money_in(re.sub(r'\d+(?:[.,]\d+)?\s*[xX×]\s*\d+(?:[.,]\d+)?', ' ', s)) is not None:
             return False
         return True
+
+    # Tabela me tituj të zbulueshëm nga koordinatat ka përparësi ndaj heuristikës
+    # së vjetër të rreshtave; nëse nuk ka sinjal të fortë, nuk prek asgjë.
+    geometry = _table_extract(lines)
+    if geometry:
+        if geometry.get('items'):
+            out['items'] = geometry['items'][:15]
+        for field in ('subtotal', 'vat', 'total', 'vat_rate'):
+            if geometry.get(field) is not None:
+                out[field] = geometry[field]
 
     # Tabelë fature: emri -> (kod/njesi) -> sasi -> shuma e rreshtit (me TVSH)
     seq = [t for t, _, _ in texts]
@@ -402,7 +803,7 @@ def parse(lines):
                         table.append({'name': name.strip(' .:-'), 'qty': qty,
                                       'price': round(price, 2)})
         qi += 1
-    if table:
+    if table and not out['items']:
         out['items'] = table[:15]
 
     # Rresht i vetëm (faturë elektronike): EMRI  sasi  çmim  ... (≥5 shuma)
