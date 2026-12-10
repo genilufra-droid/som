@@ -4,7 +4,7 @@
 OCR i vërtetë për SOM — lexon kupon/faturë nga foto dhe kthen të dhëna të strukturuara.
 Përdor RapidOCR (ONNX, offline) + parser heuristic shqip/anglisht.
 """
-import io, re, json, base64
+import io, re, json, base64, bisect, difflib
 import numpy as np
 from rapidocr_onnxruntime import RapidOCR
 
@@ -563,7 +563,7 @@ _RS_KW = TOTAL_WORDS + VAT_WORDS + SUBTOTAL_W + [
     'pershkrimi', 'përshkrimi', 'mallit', 'vlefta', 'vlera', 'pa tvsh', 'me tvsh']
 
 
-def _rs_clean_crop(gray, thr=170):
+def _rs_clean_crop(gray, thr=170, row_frac=0.6):
     """Fshin vijat e tabelës: rreshtat me shumë bojë dhe vijat vertikale të holla në skaj."""
     h, w = gray.shape
     dark = gray < thr
@@ -587,7 +587,7 @@ def _rs_clean_crop(gray, thr=170):
             e -= 1
         if x - e <= 3 and e - 1 >= 0 and not soft[:, e - 1:e + 1].any():
             kill[e + 1:x + 1] = True
-    rows = dark.sum(axis=1) > 0.6 * w
+    rows = dark.sum(axis=1) > row_frac * w
     if rows.any() or kill.any():
         gray = gray.copy()
         gray[rows, :] = 255
@@ -595,16 +595,16 @@ def _rs_clean_crop(gray, thr=170):
     return gray
 
 
-def _rs_segments(gray, thr=170, ratio=0.18, mult=2.2):
-    """Segmentet (x0, x1) të një rreshti: prerje aty ku boshllëku i bojës është i gjerë."""
+def _ink_gaps(gray, thr=170, row_frac=0.6):
+    """Boshllëqet e brendshme (x0, gjatësia) në një rresht; rreshtat me shumë bojë (vijë) nuk numërohen."""
     dark = gray < thr
     h, w = dark.shape
     if h < 8 or w < 8:
-        return None
+        return []
     rows = dark.sum(axis=1)
-    keep = rows <= 0.6 * w
+    keep = rows <= row_frac * w
     if int(keep.sum()) < 4:
-        return None
+        return []
     ink = dark[keep].sum(axis=0)
     gaps, run = [], 0
     for x in range(w):
@@ -614,20 +614,160 @@ def _rs_segments(gray, thr=170, ratio=0.18, mult=2.2):
             gaps.append((x - run, run)); run = 0
     if run:
         gaps.append((w - run, run))
-    inner = [g for g in gaps if g[0] > 0 and g[0] + g[1] < w]
-    if len(inner) < 2:
-        return None
+    return [g for g in gaps if g[0] > 0 and g[0] + g[1] < w]
+
+
+def _rs_limits(inner, h, ratio=0.18, mult=2.2):
+    """Kufiri i gjerësisë së boshllëkut të fjalëve dhe mediana e boshllëqeve të shkronjave."""
     lens = sorted(g[1] for g in inner)
     med = lens[len(lens) // 2]
-    lim = max(4.0, ratio * h, mult * med)   # boshllëk fjalësh ≫ boshllëk shkronjash
-    cuts = [g for g in inner if g[1] >= lim]
+    return max(4.0, ratio * h, mult * med), med   # boshllëk fjalësh ≫ boshllëk shkronjash
+
+
+def _rs_cuts(gray, thr=170, ratio=0.18, mult=2.2, row_frac=0.6):
+    """Boshllëqet e gjera (x0, gjatësia) në një rresht — ku ndahen fjalët."""
+    inner = _ink_gaps(gray, thr, row_frac)
+    if len(inner) < 2:
+        return []
+    lim, _med = _rs_limits(inner, gray.shape[0], ratio, mult)
+    return [g for g in inner if g[1] >= lim]
+
+
+def _rs_segments(gray):
+    """Segmentet (x0, x1) të një rreshti: prerje aty ku boshllëku i bojës është i gjerë."""
+    cuts = _rs_cuts(gray)
     if not cuts:
         return None
     edges = [0]
     for g0, gl in cuts:
         edges += [g0, g0 + gl]
-    edges.append(w)
+    edges.append(gray.shape[1])
     return [(edges[i], edges[i + 1]) for i in range(0, len(edges), 2)]
+
+
+# Për numërimin e boshllëqeve (rrjeta e sigurisë e emrave) hiqen vetëm rreshtat-vijë (≥95% bojë):
+# një rresht me shkronja të trasha (p.sh. shufrat e H/E/B) nuk duhet të krijojë boshllëqe të rreme.
+_RS_GATE_ROW = 0.95
+
+
+def page_bgr(page_img, ocr=None):
+    """Faqja si imazh BGR (load_img kthen RGB kur merr bytes)."""
+    eng = ocr or engine()
+    bgr = eng.load_img(page_img)
+    if isinstance(page_img, (bytes, bytearray)) and bgr.ndim == 3 and bgr.shape[2] == 3:
+        bgr = bgr[:, :, ::-1]
+    return bgr
+
+
+def word_gaps(page_img, box, ocr=None, bgr=None):
+    """Sa boshllëqe të gjera (mes fjalëve) ka në kutinë e dhënë të faqes.
+    Përdoret për të kuptuar nëse një rresht ka fjalë të ngjitura (boshllëqe pa hapësirë).
+    `bgr` (opsionale) = faqja e dekoduar një herë, për të shmangur dekodimin përsëri."""
+    try:
+        if bgr is None:
+            bgr = page_bgr(page_img, ocr)
+        if bgr.ndim != 3 or not box:
+            return 0
+        H, W = bgr.shape[:2]
+        xs = [p[0] for p in box]; ys = [p[1] for p in box]
+        x0, x1 = max(0, int(min(xs))), min(W, int(max(xs)) + 1)
+        y0, y1 = max(0, int(min(ys))), min(H, int(max(ys)) + 1)
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            return 0
+        gray = _rs_clean_crop(bgr[y0:y1, x0:x1].mean(axis=2).astype(np.uint8), row_frac=_RS_GATE_ROW)
+        return len(_rs_cuts(gray, row_frac=_RS_GATE_ROW))
+    except Exception:
+        return 0
+
+
+def _align_map(tl, fl):
+    """Pozicioni përkatës në `fl` për çdo indeks të `tl` (të dyja pa hapësira, me shkronja të vogla)."""
+    if tl == fl:
+        return list(range(len(tl) + 1))
+    if not tl or not fl:
+        return None
+    sm = difflib.SequenceMatcher(None, tl, fl, autojunk=False)
+    if sm.ratio() < 0.8:
+        return None
+    mp = [None] * (len(tl) + 1)
+    for i, j, n in sm.get_matching_blocks():
+        for q in range(n):
+            mp[i + q] = j + q
+    mp[len(tl)] = len(fl)
+    nxt = len(fl)
+    for i in range(len(tl), -1, -1):
+        if mp[i] is None:
+            mp[i] = nxt
+        else:
+            nxt = mp[i]
+    return mp
+
+
+def name_gaps(page_img, box, line_text, name, ocr=None, bgr=None):
+    """Boshllëqet e bojës brenda emrit në një rresht OCR-je.
+    Kthen {'xs': [x e çdo shkronje të emrit], 'h': lartësia, 'gmin': gjerësia min. e një ndarjeje
+    fjalësh, 'wide': [(k, qendra, gjerësia)], 'gaps': [(k, qendra, gjerësia)]}, ku k = sa shkronja
+    të emrit ka majtas boshllëkut: 'wide' = boshllëqet e gjera (si në resplit), 'gaps' = të gjitha
+    boshllëqet mjaft të gjera sa për të qenë ndarje fjalësh. Kthen None nëse pozicionet e shkronjave
+    nuk mund të përcaktohen (atëherë përdoret numërimi i boshllëqeve të të gjithë rreshtit).
+    `bgr` (opsionale) = faqja e dekoduar një herë (BGR)."""
+    try:
+        eng = ocr or engine()
+        if bgr is None:
+            bgr = page_bgr(page_img, ocr)
+        if bgr.ndim != 3 or bgr.shape[2] != 3 or not box or not name:
+            return None
+        H, W = bgr.shape[:2]
+        bx = [p[0] for p in box]; by = [p[1] for p in box]
+        x0, x1 = max(0, int(min(bx))), min(W, int(max(bx)) + 1)
+        y0, y1 = max(0, int(min(by))), min(H, int(max(by)) + 1)
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            return None
+        pos = (line_text or '').find(name)
+        if pos < 0:
+            return None
+        crop = np.ascontiguousarray(bgr[y0:y1, x0:x1])
+        rec, _ = eng.text_rec([crop], return_word_box=True)   # pozicioni i çdo shkronje
+        if not rec or len(rec[0]) != 3:
+            return None
+        text, _conf, info = rec[0]
+        ncol, _wl, wcols, _st, _cl = info
+        cols = [c for wl in wcols for c in wl]
+        if not text or len(cols) != len(text) or not ncol:
+            return None
+        cxs = sorted(c / float(ncol) * (x1 - x0) for c in cols)
+        ts = re.sub(r'\s+', '', line_text)
+        fs = re.sub(r'\s+', '', text)
+        a = len(re.sub(r'\s+', '', line_text[:pos]))
+        b = a + len(re.sub(r'\s+', '', name))
+        if a >= b or b > len(ts):
+            return None
+        mp = _align_map(ts.lower(), fs.lower())
+        if mp is None:
+            return None
+        a2, b2 = mp[a], mp[b - 1] + 1
+        if not (0 <= a2 < b2 <= len(fs)):
+            return None
+        out = {'xs': cxs[a2:b2], 'h': y1 - y0, 'gmin': None, 'wide': [], 'gaps': []}
+        gray = _rs_clean_crop(crop.mean(axis=2).astype(np.uint8), row_frac=_RS_GATE_ROW)
+        inner = _ink_gaps(gray, row_frac=_RS_GATE_ROW)
+        if len(inner) < 2:
+            return out
+        lim, med = _rs_limits(inner, y1 - y0)
+        gmin = max(3.0, 0.12 * (y1 - y0), 1.6 * med)
+        out['gmin'] = gmin
+        for g0, gl in inner:
+            c = g0 + gl / 2.0
+            k = bisect.bisect_left(cxs, c)
+            if not (a2 < k < b2):
+                continue                       # boshllëku është jashtë emrit
+            if gl >= lim:
+                out['wide'].append((k - a2, c, gl))
+            if gl >= gmin:
+                out['gaps'].append((k - a2, c, gl))
+        return out
+    except Exception:
+        return None
 
 
 def _rs_merge(t, segs):
