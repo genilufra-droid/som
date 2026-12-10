@@ -6036,18 +6036,38 @@ navigate('dashboard');
     /* vetëm për provat e zhvillimit — nuk shfaqet kurre nga ndërfaqja */
     if (parametri('demo') === '1') return;
 
-    /* pastro çdo gjurmë të dhënash shembull nga memoria, që sistemi të
-       hapet i zbrazët derisa të hyjë përdoruesi i vërtetë */
+    /* Pastro të dhënat e përkohshme para login-it, por mos fshi
+       konfigurimin e përdoruesit. Më parë ky reset vendoste monedhën,
+       kursin, TVSH-në dhe parametrat e tjerë përsëri në default çdo reload. */
+    const lokaleParaResetit = (typeof window.__somGjendja === 'function')
+      ? window.__somGjendja() : null;
+    const defaultSettings = {
+      currency: 'EUR', euroLek: 98.5,
+      company: { name: 'SOM', nui: '', addr: '' },
+      leaveDays: 20, stock: {}
+    };
+    let settingsParaResetit = defaultSettings;
+    let protocolSeqParaResetit = 0;
+    try {
+      if (lokaleParaResetit && lokaleParaResetit.settings) {
+        const old = lokaleParaResetit.settings;
+        settingsParaResetit = Object.assign({}, defaultSettings, old, {
+          company: Object.assign({}, defaultSettings.company, old.company || {}),
+          stock: Object.assign({}, defaultSettings.stock, old.stock || {})
+        });
+        protocolSeqParaResetit = Number(lokaleParaResetit.protocolSeq) || 0;
+      }
+    } catch (e) { /* përdor default-et nëse localStorage është i dëmtuar */ }
+
     if (typeof window.__somZevendeso === 'function') {
       const bosh = {
         users: [{ id: '00000000-0000-4000-8000-000000000000', name: '', role: 'employee', dept: '', tech: false }],
         departments: [], tasks: [], documents: [], purchases: [], vehicles: [], fuel: [],
         equipment: [], templates: [], inspections: [], workOrders: [], notifications: [],
         leave: [], sysorders: [],
-        settings: { currency: 'EUR', euroLek: 98.5,
-          company: { name: 'SOM', nui: '', addr: '' }, leaveDays: 20, stock: {} },
+        settings: settingsParaResetit,
         session: { userId: '00000000-0000-4000-8000-000000000000' },
-        protocolSeq: 0, _cloud: true, _bosh: true
+        protocolSeq: protocolSeqParaResetit, _cloud: true, _bosh: true
       };
       try {
         window.__somZevendeso(bosh);
