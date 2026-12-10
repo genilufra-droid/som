@@ -63,6 +63,48 @@ class TabelaFatureTest(unittest.TestCase):
         }])
         self.assertIsNone(result['liter'])
 
+    def test_aliaset_e_kolonave_dhe_roli_i_shitesit_me_id_te_huaj(self):
+        """Titujt e shkurtër nuk duhet të ngatërrojnë neton, TVSH-në dhe totalin."""
+        lines = [
+            line('SHITESI', 20, 20, 90),
+            line('Nipt/Id: L439044011', 20, 45, 160),
+            line('SIMS TRANSPORT DOOEL', 20, 70, 190),
+            line('Nipt/Id: MK4030008026816', 20, 95, 180),
+            line('BLERESI', 400, 20, 80),
+            line('Pershkrimi', 20, 140, 90),
+            line('Nj.M', 180, 140, 45),
+            line('Sasia', 250, 140, 45),
+            line('Cmimi', 320, 140, 80),
+            line('Total pa TVSH', 430, 140, 105),
+            line('TVSH', 570, 140, 45),
+            line('Total me TVSH', 680, 140, 110),
+            line('Transport', 20, 175, 85),
+            line('cope', 180, 175, 40),
+            line('1', 255, 175, 15),
+            line('3500', 330, 175, 45),
+            line('3500', 450, 175, 45),
+            line('0', 580, 175, 15),
+            line('3500', 700, 175, 45),
+            line('Total pa TVSH', 430, 210, 105),
+            line('3500', 450, 210, 45),
+            line('Total TVSH', 500, 235, 75),
+            line('0', 580, 235, 15),
+            line('Total me TVSH', 680, 260, 110),
+            line('3500', 700, 260, 45),
+        ]
+
+        result = parse(lines)
+
+        self.assertEqual(result['vendor'], 'SIMS TRANSPORT DOOEL')
+        self.assertEqual(result['nuis'], 'MK4030008026816')
+        self.assertEqual(result['items'], [{
+            'name': 'Transport', 'qty': 1.0, 'unit': 'cope', 'price': 3500.0,
+        }])
+        self.assertEqual(result['subtotal'], 3500.0)
+        self.assertEqual(result['vat'], 0.0)
+        self.assertEqual(result['vat_rate'], 0)
+        self.assertEqual(result['total'], 3500.0)
+
     def test_tituj_anglisht_dhe_njesi_dalin_nga_pozicioni(self):
         lines = [
             line('Acme Tools SHPK', 20, 20, 180),
@@ -130,6 +172,23 @@ class TabelaFatureTest(unittest.TestCase):
         self.assertIsNone(_table_number('PET 15.5*0.70 (1750m)'))
         self.assertEqual(_table_number('55,833 L'), 55833.0)
         self.assertEqual(_table_number('10.00'), 10.0)
+
+    def test_confidence_penalizon_bilancin_e_pamundur(self):
+        lines = [
+            line('Nentotali', 20, 100, 90),
+            line('20.00', 130, 100, 180),
+            line('TVSH', 20, 130, 50),
+            line('7.00', 130, 130, 180),
+            line('Totali', 20, 160, 55),
+            line('24.00', 130, 160, 180),
+        ]
+
+        result = parse(lines)
+
+        self.assertEqual(result['subtotal'], 20.0)
+        self.assertEqual(result['vat'], 7.0)
+        self.assertEqual(result['total'], 24.0)
+        self.assertLess(result['confidence'], 0.80)
 
 
 if __name__ == '__main__':

@@ -40,6 +40,37 @@ def _clean(t):
     return t.strip()
 
 
+def _semantic_penalty(data):
+    """Penalizon besimin kur vlerat e nxjerra bien ndesh me aritmetikën e faturës."""
+    penalty = 0.0
+    total = data.get('total')
+    subtotal = data.get('subtotal')
+    vat = data.get('vat')
+    rate = data.get('vat_rate')
+    numeric = [x for x in (total, subtotal, vat) if isinstance(x, (int, float))]
+    if any(x < 0 for x in numeric):
+        penalty = max(penalty, 0.30)
+    if total is not None and subtotal is not None and vat is not None:
+        if total < subtotal or total < vat:
+            penalty = max(penalty, 0.30)
+        if abs(total - subtotal - vat) > 0.05:
+            penalty = max(penalty, 0.35)
+        if subtotal > 0 and rate is not None:
+            expected = vat / subtotal * 100.0
+            if abs(expected - rate) > 1.5:
+                penalty = max(penalty, 0.15)
+        elif subtotal == 0 and vat != 0:
+            penalty = max(penalty, 0.25)
+    if rate is not None and not 0 <= rate <= 100:
+        penalty = max(penalty, 0.20)
+    for item in data.get('items') or []:
+        qty, price = item.get('qty'), item.get('price')
+        if ((isinstance(qty, (int, float)) and qty < 0)
+                or (isinstance(price, (int, float)) and price < 0)):
+            penalty = max(penalty, 0.25)
+    return min(penalty, 0.80)
+
+
 def _money_list(t):
     """Të gjitha vlerat monetare në tekst, të renditura (p.sh. rreshti i totaleve)."""
     # Përmasa si "15.5 X 0.80" nuk janë dy vlera monetare.
@@ -65,6 +96,18 @@ LITERS_RE   = re.compile(r'(?<![A-Za-z0-9])(\d{1,3}(?:[.,]\d{1,3})?)\s*(?:l|lt|l
 PLATE_RE    = re.compile(r'\b([A-Z]{2}[- ]?\d{2,4}[- ]?[A-Z]{1,3})\b')
 INV_RE      = re.compile(r'(?:fatura?|invoice|kupon|fiskale|num[eë]?ri)\b[^\d]{0,12}(?:nr\.?|no\.?|#)?\s*[:#]?\s*([A-Z0-9]*\d[A-Z0-9/\-]{0,19})', re.I)
 NUIS_RE     = re.compile(r'\b([A-Z]\d{8}[A-Z0-9])\b')
+_TAX_ID_RE  = re.compile(
+    r'(?:nipt(?:\s*/\s*id)?|tax\s*id)\s*\)?\s*[:./-]?\s*'
+    r'([A-Z]{1,3}[A-Z0-9]{7,24})\b', re.I)
+
+
+def _tax_id_in(text):
+    """Lexon NIPT/Id edhe kur identifikuesi nuk është formati shqiptar 10-shkronjash."""
+    m = _TAX_ID_RE.search(str(text or ''))
+    if not m:
+        return None
+    value = m.group(1).upper()
+    return value if re.search(r'\d', value) else None
 
 
 # ---------- Zbulimi gjeometrik i tabelës ----------
@@ -76,17 +119,19 @@ NUIS_RE     = re.compile(r'\b([A-Z]\d{8}[A-Z0-9])\b')
 _TABLE_ROLE_TERMS = {
     'description': ('pershkrim', 'description', 'product', 'article', 'artikull',
                     'itemname', 'item', 'emertim', 'mallit', 'sherbim'),
-    'unit': ('njesiaematjes', 'njesi', 'unitofmeasure', 'unit', 'uom', 'um', 'measure',
+    'unit': ('njesiaematjes', 'njesi', 'njm', 'njmatjes', 'unitofmeasure', 'unit', 'uom', 'um', 'measure',
              'matjes', 'unidad'),
     'qty': ('sasia', 'quantity', 'qty', 'quantita', 'cantidad', 'cant', 'numberofunits'),
     'unit_price': ('cmimipernjesi', 'cmimunitar', 'cmim', 'unitprice', 'unitcost',
                    'priceperunit', 'price', 'cost', 'prixunitaire', 'prezzounitario'),
     'net': ('vleftapatvsh', 'vlerapatvsh', 'vleftapavtsh', 'vlerapavtsh',
+            'vlpatvsh', 'vlpavtsh', 'vleftapa', 'vlerapa', 'totalpa', 'totalipa', 'totalsansvat',
             'netamount', 'netvalue', 'amountwithoutvat', 'exclvat', 'netto', 'net'),
     'vat': ('vleftaetvsh', 'vleratvsh', 'vatamount', 'taxamount', 'tvshamount',
             'vat', 'tax', 'tvsh'),
-    'gross': ('vleftametvsh', 'vlerametvsh', 'amountinclvat', 'totalinclvat',
-              'grossamount', 'totalamount', 'grandtotal', 'eindtotaal'),
+    'gross': ('vleftametvsh', 'vlerametvsh', 'vlmetvsh', 'vleftame', 'vlerame',
+              'totalme', 'totalime', 'totalinclvat', 'amountinclvat', 'grossamount',
+              'totalamount', 'grandtotal', 'eindtotaal'),
 }
 _TABLE_STRUCTURAL = frozenset(_TABLE_ROLE_TERMS)
 _TABLE_SUMMARY_WORDS = ('shuma', 'totali', 'total', 'subtotal', 'grandtotal',
@@ -123,14 +168,19 @@ def _table_roles(text):
     """Gjen rolet e mundshme të një titulli kolone."""
     key = _fold_key(text)
     roles = set()
-    if any(term in key for term in _TABLE_ROLE_TERMS['description']):
+
+    def has_term(term):
+        # "um" është titull i vlefshëm, por nuk duhet të kapë "Shuma".
+        return key == term if len(term) <= 2 else term in key
+
+    if any(has_term(term) for term in _TABLE_ROLE_TERMS['description']):
         roles.add('description')
-    if any(term in key for term in _TABLE_ROLE_TERMS['qty']):
+    if any(has_term(term) for term in _TABLE_ROLE_TERMS['qty']):
         roles.add('qty')
     # "çmimi për njësi" përmban edhe fjalën njësi, por është çmim, jo kolona njësi.
-    if any(term in key for term in _TABLE_ROLE_TERMS['unit_price']):
+    if any(has_term(term) for term in _TABLE_ROLE_TERMS['unit_price']):
         roles.add('unit_price')
-    elif any(term in key for term in _TABLE_ROLE_TERMS['unit']):
+    elif any(has_term(term) for term in _TABLE_ROLE_TERMS['unit']):
         roles.add('unit')
     for role in ('net', 'vat', 'gross'):
         terms = _TABLE_ROLE_TERMS[role]
@@ -151,8 +201,14 @@ def _table_roles(text):
 def _table_number(text):
     """Lexon një qelizë numerike të tabelës, pa marrë numrat e emrit të artikullit."""
     s = str(text or '').strip()
-    # Monedha mund të jetë në të njëjtën kuti (p.sh. "55,833 L").
+    # Monedha mund të jetë në të njëjtën kuti (p.sh. "55,833 L" ose
+    # "11,167L"). Lejo vetëm prapashtesa monetare të njohura; "1750m" në
+    # përshkrim nuk është qelizë numerike.
     s = re.sub(r'(?i)\b(?:all|lek|eur|euro|usd|gbp|l)\b', '', s).strip()
+    glued = re.fullmatch(r'(?i)([-+]?\d[\d\s.,]*)(all|lek|eur|usd|gbp|l)', s)
+    if glued and (glued.group(2).lower() != 'l'
+                  or re.search(r'[.,]', glued.group(1))):
+        s = glued.group(1).strip()
     # Një numër i ngjitur me shkronja (p.sh. 1750m në përshkrim) nuk është
     # qelizë numerike; njësitë me hapësirë lejohen pas heqjes së monedhës.
     if re.search(r'\d[A-Za-zÀ-ÿ]', s):
@@ -265,7 +321,9 @@ def _table_extract(lines):
             return None
         return min(numeric_roles, key=lambda r: abs(obj['cx'] - anchors[r]))
 
-    summary_labels = [o for o in data if _table_summary_key(o['text'])]
+    header_ids = {o['idx'] for o in header_group}
+    summary_labels = [o for o in data
+                      if o['idx'] not in header_ids and _table_summary_key(o['text'])]
     summary_y = min((o['cy'] for o in summary_labels), default=None)
     if summary_y is None:
         row_data = data
@@ -308,21 +366,35 @@ def _table_extract(lines):
                 continue
             if o['roles'] & _TABLE_STRUCTURAL:
                 continue
-            if _table_name_ok(o['text']):
+            fragment_ok = bool(re.fullmatch(r'\d{1,5}[A-Za-zÀ-ÿ]{1,8}', o['text'].strip()))
+            if _table_name_ok(o['text']) or fragment_ok:
                 # Njësia e shkurtër (p.sh. "R", "KG", "COP") nuk është emër.
                 if len(o['text'].strip()) <= 8 and 'unit' in anchors:
                     if abs(o['cx'] - anchors['unit']) <= max(25.0, 2.5 * med_h):
                         continue
                 if 'unit_price' in anchors and o['cx'] > anchors['unit_price'] + row_tol:
                     continue
+                # Kur ka kolonë kodi, kufizo emrin te zona mes përshkrimit dhe
+                # njësisë (p.sh. KLAJDI: Kodi është në kolonën menjëherë djathtas).
+                if 'description' in anchors and 'unit' in anchors and anchors['unit'] > anchors['description']:
+                    left = anchors['description'] - row_tol
+                    right = (anchors['description'] + anchors['unit']) / 2.0
+                    if not left <= o['cx'] <= right:
+                        continue
                 name_candidates.append(o)
         if not name_candidates:
             continue
-        # Nëse OCR-i e ndau përshkrimin në disa kuti, zgjidhet teksti më i plotë;
-        # bashkimi i kutive bëhet vetëm kur janë në të njëjtën vijë.
-        name_candidates.sort(key=lambda o: (-len(o['text']), o['x0']))
-        name_obj = name_candidates[0]
-        name = re.sub(r'^\s*\d{1,3}[.)-]?\s+', '', name_obj['text']).strip(' .:-')
+        # OCR-i mund ta ndajë emrin në disa kuti/rreshta ("Tray", "Substrate",
+        # "70L"). Bashko vetëm kandidatët brenda zonës së përshkrimit dhe të
+        # të njëjtit rresht të sasisë.
+        name_candidates.sort(key=lambda o: (o['cy'], o['x0']))
+        name_indices = {o['idx'] for o in name_candidates}
+        name = ' '.join(o['text'].strip(' .:-') for o in name_candidates).strip()
+        name = re.sub(r'^\s*\d{1,3}[.)-]?\s+', '', name).strip(' .:-')
+        if not _table_name_ok(name):
+            longest = max(name_candidates, key=lambda o: len(o['text']))
+            name = re.sub(r'^\s*\d{1,3}[.)-]?\s+', '', longest['text']).strip(' .:-')
+            name_indices = {longest['idx']}
         if not _table_name_ok(name):
             continue
 
@@ -356,7 +428,7 @@ def _table_extract(lines):
         for o in group:
             if any(ch.isdigit() for ch in o['text']) or not re.search(r'[A-Za-zÀ-ÿ]', o['text']):
                 continue
-            if o is name_obj or len(o['text'].strip()) > 20:
+            if o['idx'] in name_indices or len(o['text'].strip()) > 20:
                 continue
             if 'unit' in anchors:
                 unit_candidates.append((abs(o['cx'] - anchors['unit']), o['text'].strip()))
@@ -381,14 +453,25 @@ def _table_extract(lines):
                 vals.sort(key=lambda x: x[0])
                 summary.setdefault(role, vals[0][1])
         key = _fold_key(label['text'])
+        nearby_numbers = [(abs(o['cy'] - label['cy']), abs(o['cx'] - label['cx']),
+                           number_cache[o['idx']])
+                          for o in nearby if number_cache[o['idx']] is not None]
+        # Në disa formate përmbledhja vendos "Total pa TVSH", "TVSH" dhe
+        # "Total me TVSH" në të njëjtën kolonë vizuale. Etiketa, jo vetëm
+        # ankorat e tabelës, përcakton rolin matematikor.
+        if ('totalpa' in key or 'totalipa' in key or 'totalsansvat' in key) and nearby_numbers:
+            summary['net'] = min(nearby_numbers, key=lambda x: (x[0], x[1]))[2]
+        elif ('totalme' in key or 'totalime' in key or 'totalinclvat' in key) and nearby_numbers:
+            summary['gross'] = min(nearby_numbers, key=lambda x: (x[0], x[1]))[2]
         # Në disa fatura "Total TVSH" ka vlerën në kolonën e majtë, jo nën
         # ankorën TVSH; lidhja me etiketën është më e besueshme në atë rast.
-        if 'tvsh' in key and 'vat' not in summary:
-            vals = [(abs(o['cx'] - label['cx']), number_cache[o['idx']])
-                    for o in nearby if number_cache[o['idx']] is not None]
-            if vals:
-                summary['vat'] = min(vals, key=lambda x: x[0])[1]
-        if ('totali' in key or key in ('total', 'grandtotal', 'amountdue')):
+        # "Total pa/me TVSH" janë etiketa neto/gross, jo shuma e TVSH-së.
+        is_net_label = ('totalpa' in key or 'totalipa' in key or 'totalsansvat' in key)
+        is_gross_label = ('totalme' in key or 'totalime' in key or 'totalinclvat' in key)
+        if 'tvsh' in key and not (is_net_label or is_gross_label) and nearby_numbers:
+            summary['vat'] = min(nearby_numbers, key=lambda x: (x[0], x[1]))[2]
+        if (('totali' in key or key in ('total', 'grandtotal', 'amountdue'))
+                and not ('totalpa' in key or 'totalipa' in key or 'totalme' in key or 'totalime' in key)):
             vals = [number_cache[o['idx']] for o in nearby
                     if number_cache[o['idx']] is not None]
             if vals:
@@ -449,22 +532,67 @@ def parse(lines):
                 and 'fatur' not in tl and 'invoice' not in tl
                 and tl not in _VENDOR_LABELS):
             return False
-        return not _VENDOR_BAD.search(tl)
-    # Etiketë e drejtpërdrejtë: "Emri i Shitesit: VINA PACK SHPK" (Financa 5.0)
+        if _VENDOR_BAD.search(tl):
+            return False
+        # Disa template fiskale shtypin fushën bosh si "(Emer, mbiemer,
+        # firme)". Ajo nuk duhet të fitojë ndaj logos/emrit të vërtetë.
+        if (',' in t or '(' in t or ')' in t) and re.search(
+                r'\b(?:e?mer|biemer|mbiemer|fime|firme)\b', tl):
+            return False
+        return True
+
+    domain_keys = set()
+    for t, _, _ in texts:
+        m = re.search(r'(?:@|\bwww\.)\s*([a-z0-9][a-z0-9-]{1,40})\s*\.', t, re.I)
+        if m:
+            domain_keys.add(_fold_key(m.group(1)))
+
+    def _company_name(t):
+        return bool(re.search(
+            r'\b(SHPK|SH\.P\.K|SH\.PK|SH\.A|LLC|L\.L\.C|LTD|PLC|DOOEL|DOO|GMBH|INC)\b',
+            t, re.I))
+
+    # Etiketë e drejtpërdrejtë: "Emri i Shitesit: VINA PACK SHPK",
+    # "SHITESI: Sali Elektrik sh.p.k" ose etiketa më vete me vlerën poshtë.
     if not out['vendor']:
         for i, (t, _, _) in enumerate(texts):
-            m = re.match(r'^\s*emri\s*i\s*shit[eë]s\w*\s*:?\s*(.*)$', t, re.I)
+            m = re.match(
+                r'^\s*(?:(?:emri\s*i\s*)?shit[eë]s\w*|seller\w*)\s*:?\s*(.*)$',
+                t, re.I)
             if not m:
                 continue
+            candidates = []
             cand = re.sub(r'\s*["“”«»]\s*', ' ', m.group(1)).strip(' :,-')
-            if not cand:
-                for tt, _, _ in texts[i + 1:i + 4]:
-                    if tt.rstrip().endswith(':'):   # etiketë tjetër (Adresa:, Telefoni:)
-                        continue
-                    cand = tt.strip()
-                    break
             if cand and _vendor_ok(cand):
-                out['vendor'] = cand
+                candidates.append(cand)
+            for tt, _, _ in texts[i + 1:i + 9]:
+                if _tax_id_in(tt) or tt.rstrip().endswith(':'):
+                    continue
+                if _vendor_ok(tt):
+                    candidates.append(tt.strip())
+            if candidates:
+                # Domaini dhe forma ligjore janë më të forta se vlera e blerësit
+                # që mund të ndodhet mes etiketës dhe emrit të shitësit.
+                out['vendor'] = next(
+                    (c for c in candidates if _fold_key(c) in domain_keys), None)
+                if not out['vendor']:
+                    out['vendor'] = next((c for c in candidates if _company_name(c)),
+                                         candidates[0])
+                break
+
+    # Blloku i shitësit zakonisht ka emrin menjëherë para rreshtit NIPT/Id.
+    # Ky kontroll është i kufizuar te pak rreshta për të mos zgjedhur blerësin
+    # ose një bankë në fund të faturës.
+    if not out['vendor']:
+        for i, (t, _, _) in enumerate(texts):
+            if not _tax_id_in(t):
+                continue
+            for j in range(i - 1, max(-1, i - 6), -1):
+                cand = texts[j][0].strip()
+                if _vendor_ok(cand):
+                    out['vendor'] = cand
+                    break
+            if out['vendor']:
                 break
 
     # Logoja mund të jetë e ngjitur ose e ndarë gabimisht nga resplit, ndërsa
@@ -490,7 +618,7 @@ def parse(lines):
         if 'bank' in tl or 'banka' in tl:
             continue
         if _vendor_ok(t) and re.search(
-                r'\b(SHPK|SH\.P\.K|SH\.PK|SH\.A|LLC|L\.L\.C|LTD|PLC|DOO|GMBH|INC)\b', t, re.I):
+                r'\b(SHPK|SH\.P\.K|SH\.PK|SH\.A|LLC|L\.L\.C|LTD|PLC|DOOEL|DOO|GMBH|INC)\b', t, re.I):
             out['vendor'] = t
             break
     if not out['vendor']:
@@ -579,9 +707,46 @@ def parse(lines):
         m = INV_RE.search(full)
         if m:
             out['invoiceNo'] = m.group(1).strip(':/')
-    m = NUIS_RE.search(full.replace(' ', ''))
-    if m:
-        out['nuis'] = m.group(1)
+    # NIPT-i kërkohet pranë emrit të shitësit; kjo mbështet edhe ID-të
+    # maqedonase si MK4030008026816, jo vetëm NIPT-in shqiptar 10-shifror.
+    seller_tax = None
+    vendor_key = _fold_key(out.get('vendor'))
+    seller_tax_anchors = []
+    for i, (t, _, _) in enumerate(texts):
+        folded = _fold_key(t)
+        exact_vendor = bool(vendor_key and folded == vendor_key)
+        nearby_vendor = bool(vendor_key and vendor_key in folded and 'bank' not in t.lower())
+        is_seller_label = bool(re.match(r'^\s*(?:shites\w*|seller\w*)\s*:?', t, re.I))
+        if exact_vendor:
+            priority = 0
+        elif nearby_vendor:
+            priority = 1
+        elif is_seller_label:
+            priority = 2
+        else:
+            continue
+        seller_tax_anchors.append((priority, i))
+    for _, i in sorted(seller_tax_anchors):
+        for tt, _, _ in texts[i:i + 12]:
+            seller_tax = _tax_id_in(tt)
+            if seller_tax:
+                break
+        if seller_tax:
+            break
+    if seller_tax:
+        out['nuis'] = seller_tax
+    else:
+        m = NUIS_RE.search(full.replace(' ', ''))
+        if m:
+            out['nuis'] = m.group(1)
+        else:
+            # Në mungesë të një etikete shitësi, përdor vetëm ID-në e parë
+            # të etiketuar NIPT/Id; jo çdo numër identifikimi në dokument.
+            for tt, _, _ in texts:
+                candidate = _tax_id_in(tt)
+                if candidate:
+                    out['nuis'] = candidate
+                    break
 
     # --- Totali, nëntotali, TVSH ---
     # Rregull: TOTALI = shuma më e madhe NË FUNDIN e dokumentit, ose vlera pas fjalës "TOTALI".
@@ -687,21 +852,27 @@ def parse(lines):
         if cand:
             out['total'] = max(cand)
 
-    # Nëse nëntotali mungon: totali − TVSH
-    if out['subtotal'] is None and out['total'] and out['vat'] and out['vat'] < out['total']:
+    # Nëse nëntotali mungon: totali − TVSH (edhe kur TVSH-ja është 0).
+    if (out['subtotal'] is None and out['total'] is not None
+            and out['vat'] is not None and 0 <= out['vat'] <= out['total']):
         out['subtotal'] = round(out['total'] - out['vat'], 2)
-    # Nëse TVSH-ja nuk u lexua drejtpërdrejt: totali − nëntotali
-    if out['vat'] is None and out['total'] and out['subtotal'] and out['subtotal'] < out['total']:
+    # Nëse TVSH-ja nuk u lexua drejtpërdrejt: totali − nëntotali.
+    if (out['vat'] is None and out['total'] is not None
+            and out['subtotal'] is not None and 0 <= out['subtotal'] <= out['total']):
         out['vat'] = round(out['total'] - out['subtotal'], 2)
     if out['vat_rate'] is None:
         m = re.search(r'(\d{1,2})\s*%', full)
         if m:
             out['vat_rate'] = int(m.group(1))
-        elif out['vat'] and out['subtotal']:
+        elif out['vat'] is not None and out['subtotal']:
             try:
                 out['vat_rate'] = int(round(out['vat'] / out['subtotal'] * 100))
             except ZeroDivisionError:
                 pass
+
+    # Ruaj një penalizim para se të pastrohen vlerat e pamundura më poshtë;
+    # kështu confidence nuk mbetet optimist vetëm sepse një fushë u bë null.
+    semantic_penalty = _semantic_penalty(out)
 
     # Konsistencë: TVSH duhet të jetë më e vogël se totali
     if out['vat'] and out['total'] and out['vat'] >= out['total']:
@@ -945,6 +1116,13 @@ def parse(lines):
         if k not in seen:
             seen.add(k); uniq.append(it)
     out['items'] = uniq[:15]
+
+    # Geometry mund t'i zëvendësojë një kandidat të gabuar (p.sh. TOTALI ALL
+    # me shumën në monedhën bazë); penalizo vetëm verdiktin përfundimtar kur
+    # tabela e ka korrigjuar kandidatin, por ruaj penalizimin pa geometry.
+    final_penalty = _semantic_penalty(out)
+    semantic_penalty = final_penalty if geometry else max(semantic_penalty, final_penalty)
+    out['confidence'] = round(max(0.0, out['confidence'] - semantic_penalty), 3)
 
     return out
 
