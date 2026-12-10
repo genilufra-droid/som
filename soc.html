@@ -3361,8 +3361,9 @@ window.SOM_CONFIG = {
           <div class="f"><label>Sasia</label><input type="number" id="qa-qty" value="1" min="1"></div>
         </div>
         <div class="frow">
+          <div class="f"><label>Monedha e faturës</label><select id="qa-currency"><option value="EUR" ${invoiceCurrency() === 'EUR' ? 'selected' : ''}>Euro (€)</option><option value="ALL" ${invoiceCurrency() === 'ALL' ? 'selected' : ''}>Lekë (L)</option></select></div>
           <div class="f"><label>Çmimi për njësi (me TVSH)</label><input type="number" id="qa-price" value="0" step="0.01" min="0"></div>
-          <div class="f"><label>Totali</label><input type="text" id="qa-total" value="0.00" readonly style="background:#f4f6fa"></div>
+          <div class="f"><label>Totali i faturës</label><input type="text" id="qa-total" value="0.00" readonly style="background:#f4f6fa"></div>
         </div>`,
         `<button class="btn gray" onclick="closeModal()">Anulo</button><button class="btn primary" onclick="doQuickPurchase()">Ruaj blerjen</button>`);
     } else if (what === 'document') {
@@ -3412,8 +3413,13 @@ window.SOM_CONFIG = {
     const qty = Number($('#qa-qty').value) || 1, price = Number($('#qa-price').value) || 0;
     if (!vendor) return toast('⚠️ Shkruani furnitorin');
     if (!item) return toast('⚠️ Shkruani artikullin');
-    const total = Math.round(qty * price * 100) / 100;
-    const p = { id: uid(), by: currentUserId, vendor, date: $('#qa-date').value || today(), total, currency: 'EUR', status: 'pending_review', receiptUrl: null, items: [{ name: item, qty, price }] };
+    const currency = ($('#qa-currency') && $('#qa-currency').value) || invoiceCurrency();
+    const invoiceTotal = Math.round(qty * price * 100) / 100;
+    const total = Math.round(toBaseAmount(invoiceTotal, currency) * 100) / 100;
+    const p = { id: uid(), by: currentUserId, vendor, date: $('#qa-date').value || today(),
+      total, invoiceTotal, currency, status: 'pending_review', receiptUrl: null,
+      items: [{ name: item, qty, price: toBaseAmount(price, currency) }],
+      invoiceItems: [{ name: item, qty, price }] };
     S.purchases.unshift(p); save(); closeModal(); refresh();
     toast('✅ Blerja u ruajt në regjistrin e blerjeve — <b>' + money(total) + '</b> (pret verifikim)');
     if (window.SOMBoss && SOMBoss.kick) setTimeout(() => SOMBoss.kick(), 400);
@@ -3523,7 +3529,18 @@ const relDay = iso => { const n = dayDiff(iso, today()); if (n === 0) return 'so
 const ditë = n => Math.abs(n) === 1 ? '1 ditë' : Math.abs(n) + ' ditë';
 // ---------- Monedha: LEK dhe EURO ----------
 const rateEL = () => settingNumber('euroLek', 98.5, 0.000001);
+/* `cur()` është vetëm monedha e shfaqjes. Për një faturë të re ajo përdoret
+   si monedha e faturës, ndërsa `total` ruhet gjithmonë në euro si bazë. */
 const cur = () => S.settings?.currency === 'ALL' ? 'ALL' : 'EUR';
+const invoiceCurrency = () => cur();
+const toBaseAmount = (value, currency) => {
+  const n = Number(value || 0);
+  return currency === 'ALL' ? n / rateEL() : n;
+};
+const fromBaseAmount = (value, currency) => {
+  const n = Number(value || 0);
+  return currency === 'ALL' ? n * rateEL() : n;
+};
 function money(n, forceCur) {
   const raw = Number(n || 0);
   const explicit = forceCur === 'ALL' || forceCur === 'EUR';
@@ -3640,6 +3657,55 @@ function settingNumber(key, fallback, minimum) {
 }
 function leaveDaysTotal() { return settingNumber('leaveDays', 20, 0); }
 
+/* Krahasim i qëndrueshëm dhe merge fushë-më-fushë për cilësimet cloud.
+   Në konflikt të vërtetë ruhet versioni i resë (jo mbishkrim i heshtur), ndërsa
+   lista e fushave konfliktuale mbahet lokalisht dhe shënohet për përdoruesin. */
+function __somStable(value) {
+  if (Array.isArray(value)) return value.map(__somStable);
+  if (value && typeof value === 'object') {
+    return Object.keys(value).sort().reduce((o, k) => { o[k] = __somStable(value[k]); return o; }, {});
+  }
+  return value;
+}
+function __somEqual(a, b) {
+  return JSON.stringify(__somStable(a)) === JSON.stringify(__somStable(b));
+}
+function __somMergeSettings(base, local, remote, localWinsOnConflict) {
+  const conflicts = [];
+  const missing = Symbol('missing');
+  function merge(path, b, l, r) {
+    const bo = b !== null && typeof b === 'object' && !Array.isArray(b);
+    const lo = l !== null && typeof l === 'object' && !Array.isArray(l);
+    const ro = r !== null && typeof r === 'object' && !Array.isArray(r);
+    if (lo || ro || bo) {
+      const keys = new Set([
+        ...(bo ? Object.keys(b) : []), ...(lo ? Object.keys(l) : []), ...(ro ? Object.keys(r) : [])
+      ]);
+      const out = {};
+      keys.forEach(k => {
+        const v = merge(path ? path + '.' + k : k,
+          bo && Object.prototype.hasOwnProperty.call(b, k) ? b[k] : missing,
+          lo && Object.prototype.hasOwnProperty.call(l, k) ? l[k] : missing,
+          ro && Object.prototype.hasOwnProperty.call(r, k) ? r[k] : missing);
+        if (v !== missing) out[k] = v;
+      });
+      return out;
+    }
+    const localChanged = !__somEqual(l, b);
+    const remoteChanged = !__somEqual(r, b);
+    if (localChanged && !remoteChanged) return l;
+    if (!localChanged && remoteChanged) return r;
+    if (!localChanged && !remoteChanged) return r !== missing ? r : (l !== missing ? l : b);
+    if (__somEqual(l, r)) return l;
+    conflicts.push(path || '(root)');
+    return localWinsOnConflict ? l : r;
+  }
+  const merged = merge('', base || {}, local || {}, remote || {});
+  return { settings: normalizeSettings(merged), conflicts };
+}
+window.__somMergeSettings = __somMergeSettings;
+window.__somSettingsEqual = __somEqual;
+
 // ---------------- Seed data ----------------
 function seedData() {
   /* Pa të dhëna demo: aplikacioni hapet plotësisht bosh.
@@ -3667,6 +3733,9 @@ function save() {
   // Guardrail: çdo ruajtje kalon në normalizim, që një reset/backup i pjesshëm
   // të mos rikthejë pa dashje monedhën, TVSH-në ose parametrat në default.
   S.settings = normalizeSettings(S.settings);
+  if (S._settingsSync && S._settingsSync.available !== false) {
+    S._settingsSync.dirty = !__somEqual(S.settings, S._settingsSync.baseSettings || {});
+  }
   try { localStorage.setItem(LS_KEY, JSON.stringify(S)); }
   catch (e) { toast('⚠️ Memoria plot — provoni foto më të vogla'); }
 }
@@ -3678,9 +3747,11 @@ window.__somVendos = function (id) { currentUserId = id; if (S.session) S.sessio
 window.__somZevendeso = function (nova) {
   if (!nova || typeof nova !== 'object') return;
   const previousSettings = S && S.settings;
+  const previousSettingsSync = S && S._settingsSync;
   S = nova;
   const incomingSettings = nova.settings && typeof nova.settings === 'object' ? nova.settings : {};
   S.settings = normalizeSettings(Object.assign({}, previousSettings || {}, incomingSettings));
+  if (!nova._settingsSync && previousSettingsSync) S._settingsSync = previousSettingsSync;
   currentUserId = nova.session?.userId || currentUserId;
   save(); refresh();
 };
@@ -4497,7 +4568,11 @@ function renderOcrModal() {
     <div class="f"><label>Artikujt</label>
       ${r.items.map((i, ix) => `<div class="frow" style="margin-bottom:6px"><input type="text" id="oc-in-${ix}" value="${esc(i.name)}"><div style="display:flex;gap:6px"><input type="number" id="oc-iq-${ix}" value="${i.qty}" min="1" style="width:70px"><input type="number" id="oc-ip-${ix}" value="${i.price}" step="0.01" style="width:100px"></div></div>`).join('')}
     </div>
-    <div class="f"><label>Totali (${cur() === 'ALL' ? 'L' : '€'})</label><input type="number" id="oc-total" value="${r.total}" step="0.01"></div>
+    <div class="frow">
+      <div class="f"><label>Totali i faturës</label><input type="number" id="oc-total" value="${r.total}" step="0.01"></div>
+      <div class="f"><label>Monedha e faturës</label><select id="oc-currency"><option value="EUR" ${invoiceCurrency() === 'EUR' ? 'selected' : ''}>Euro (€)</option><option value="ALL" ${invoiceCurrency() === 'ALL' ? 'selected' : ''}>Lekë (L)</option></select></div>
+    </div>
+    <div class="muted small">Vlerat ruhen në euro si bazë raportimi; monedha e faturës ruhet veçmas nga monedha e shfaqjes.</div>
     ${r.ocrText ? `<details><summary style="cursor:pointer;font-size:12px;color:var(--muted);font-weight:600;padding:6px 0">Teksti i lexuar nga OCR (${(r.ocrText.match(/\n/g)||[]).length + 1} rreshta)</summary><div class="ocr-field" style="font-weight:400;font-size:11.5px;font-family:ui-monospace,monospace;white-space:pre-wrap;max-height:160px;overflow:auto;margin-top:6px">${esc(r.ocrText)}</div></details>` : ''}`;
   }
   const footer = d.step === 4
@@ -4563,8 +4638,13 @@ async function ocrSavePurchase() {
       toast('⚠️ Skedari origjinal nuk u ruajt: ' + esc(e.message));
     }
   }
+  const currency = ($('#oc-currency') && $('#oc-currency').value) || invoiceCurrency();
+  const invoiceItems = items.map(i => ({ name: i.name, qty: i.qty, price: i.price }));
+  const invoiceTotal = +$('#oc-total').value || 0;
+  const baseItems = items.map(i => ({ name: i.name, qty: i.qty, price: toBaseAmount(i.price, currency) }));
   S.purchases.unshift({ id: uid(), by: currentUserId, vendor: $('#oc-vendor').value || r.vendor, date: $('#oc-date').value || today(),
-    total: +$('#oc-total').value || 0, currency: 'EUR', status: 'pending_review', receiptUrl, items,
+    total: Math.round(toBaseAmount(invoiceTotal, currency) * 100) / 100, invoiceTotal, currency,
+    status: 'pending_review', receiptUrl, items: baseItems, invoiceItems,
     ocrText: ocrDraft.data?.ocrText || '', ocrConfidence: ocrDraft.data?.confidence || null });
   save(); closeModal(); purchaseTab = 'review'; refresh();
   toast(receiptUrl
@@ -4591,7 +4671,8 @@ function viewReceipt(id) {
   openModal('Kuponi — ' + esc(p.vendor), `
     ${kuponHTML(p.receiptUrl, receiptPaperHTML({ vendor: p.vendor, date: p.date, items: p.items, total: p.total }))}
     <div class="f" style="margin-top:14px"><label>Artikujt</label>${p.items.map(i => `<div class="r-row" style="display:flex;justify-content:space-between;font-size:13px;padding:3px 0"><span>${esc(i.name)} ×${i.qty}</span><b>${money(i.price * i.qty)}</b></div>`).join('')}</div>
-    <div style="display:flex;justify-content:space-between;font-weight:800;border-top:1px solid var(--line);padding-top:6px;margin-top:6px"><span>Totali</span><span>${money(p.total)}</span></div></div>`,
+    <div style="display:flex;justify-content:space-between;font-weight:800;border-top:1px solid var(--line);padding-top:6px;margin-top:6px"><span>Totali në raport</span><span>${money(p.total)}</span></div>
+    <div class="muted small" style="margin-top:5px">Monedha e faturës: ${p.currency === 'ALL' ? 'Lekë (L)' : 'Euro (€)'} · Totali në faturë: ${money(p.invoiceTotal === undefined ? p.total : p.invoiceTotal, p.currency === 'ALL' ? 'ALL' : 'EUR')}</div></div>`,
     `<button class="btn primary" onclick="closeModal()">Mbyll</button>${p.receiptUrl ? ` <button class="btn gray" onclick="shkarkoKuponP('${p.id}')">⬇ Shkarko origjinalin</button>` : ''}`, true);
 }
 // ---------------- Karburanti ----------------
@@ -4609,6 +4690,7 @@ function fuelReceiptPaper(f) {
     <div class="r-row"><span>Çmimi / L</span><span>${money(f.pricePerL || 0)}</span></div>
     <div class="r-row"><span>TVSH ${vr}%</span><span>${money(vat)}</span></div>
     <div class="r-total r-row"><span>TOTALI</span><span>${money(f.amount)}</span></div>
+    <div class="muted small" style="margin-top:5px">Monedha e faturës: ${f.currency === 'ALL' ? 'Lekë (L)' : 'Euro (€)'} · Totali në kupon: ${money(f.invoiceAmount === undefined ? f.amount : f.invoiceAmount, f.currency === 'ALL' ? 'ALL' : 'EUR')}</div>
     ${cur() === 'EUR' ? `<div class="r-row" style="font-size:11px"><span>në lekë</span><span>${money(f.amount * rateEL(), 'ALL')}</span></div>` : `<div class="r-row" style="font-size:11px"><span>në euro</span><span>${money(f.amount / rateEL(), 'EUR')}</span></div>`}
     <div style="text-align:center;margin-top:8px;font-size:11px">Data: ${fmtDate(f.date)}${f.odometer ? '<br>Km: ' + f.odometer.toLocaleString('en-GB') : ''}</div>
     <div style="text-align:center;margin-top:6px;font-size:11px">*** FALEMINDERIT ***</div>
@@ -4705,8 +4787,10 @@ function renderFuelModal() {
     <div class="info-note">✅ OCR lexoi kuponin — <b>saktësi ${Math.round((r.confidence||0)*100)}%</b>${r.seconds ? ' · ' + r.seconds + 's' : ''}.<br>Automjeti: <b>${esc((S.vehicles.find(v => v.id === d.vehicleId) || {}).plate || '—')}</b>${r.plate ? ' · Targa në kupon: <b>' + esc(r.plate) + '</b>' : ''}</div>
     <div class="frow">
       <div class="f"><label>Litrat</label><input type="number" id="fl-liters" value="${r.liters}" step="0.1"></div>
-      <div class="f"><label>Vlera (${cur() === 'ALL' ? 'L' : '€'})</label><input type="number" id="fl-amount" value="${r.amount}" step="0.01"></div>
+      <div class="f"><label>Vlera e faturës</label><input type="number" id="fl-amount" value="${r.amount}" step="0.01"></div>
+      <div class="f"><label>Monedha e faturës</label><select id="fl-currency"><option value="EUR" ${invoiceCurrency() === 'EUR' ? 'selected' : ''}>Euro (€)</option><option value="ALL" ${invoiceCurrency() === 'ALL' ? 'selected' : ''}>Lekë (L)</option></select></div>
     </div>
+    <div class="muted small">Vlera e ruajtur në euro përdoret për raportet; vlera dhe monedha e kuponit ruhen veçmas.</div>
     <div class="frow">
       <div class="f"><label>Data</label><input type="date" id="fl-date" value="${r.date}"></div>
       <div class="f"><label>Pika e karburantit</label><input type="text" id="fl-station" value="${esc(r.station)}"></div>
@@ -4765,7 +4849,11 @@ async function fuelRunScan() {
 }
 async function fuelSave() {
   if (fuelDraft.saving) return;
-  const liters = +$('#fl-liters').value || 0, amount = +$('#fl-amount').value || 0;
+  const liters = +$('#fl-liters').value || 0;
+  const invoiceAmount = +$('#fl-amount').value || 0;
+  const currency = ($('#fl-currency') && $('#fl-currency').value) || invoiceCurrency();
+  const amount = Math.round(toBaseAmount(invoiceAmount, currency) * 100) / 100;
+  const invoicePricePerL = liters ? Math.round(invoiceAmount / liters * 10000) / 10000 : 0;
   fuelDraft.saving = true;
   let receiptUrl = null;
   if (fuelDraft.file) {
@@ -4777,7 +4865,8 @@ async function fuelSave() {
     }
   }
   S.fuel.unshift({ id: uid(), vehicleId: ($('#fl-vehicle') ? $('#fl-vehicle').value : null) || fuelDraft.vehicleId || (S.vehicles[0] || {}).id || null, driverId: currentUserId,
-    date: $('#fl-date').value || today(), liters, amount, pricePerL: liters ? Math.round(amount / liters * 10000) / 10000 : 0,
+    date: $('#fl-date').value || today(), liters, amount, currency, invoiceAmount, invoicePricePerL,
+    pricePerL: liters ? Math.round(amount / liters * 10000) / 10000 : 0,
     odometer: +$('#fl-odo').value || null, station: $('#fl-station').value, status: 'pending_review', receiptUrl,
     ocrText: fuelDraft.data?.ocrText || '', ocrConfidence: fuelDraft.data?.confidence || null, plate: fuelDraft.data?.plate || '' });
   save(); closeModal(); fuelTab = 'review'; refresh();
@@ -5562,12 +5651,16 @@ navigate('dashboard');
     }),
     purchases: r => ({
       id: r.id, by: r.by_id, vendor: r.vendor, date: d10(r.date), total: num(r.total),
-      currency: r.currency || 'EUR', status: r.status || 'pending_review',
-      items: r.items || [], receiptUrl: r.receipt_url || '', ocrText: r.ocr_text || ''
+      invoiceTotal: r.invoice_total === null || r.invoice_total === undefined ? num(r.total) : num(r.invoice_total),
+      currency: r.currency === 'ALL' ? 'ALL' : 'EUR', status: r.status || 'pending_review',
+      items: r.items || [], invoiceItems: r.invoice_items || r.items || [],
+      receiptUrl: r.receipt_url || '', ocrText: r.ocr_text || ''
     }),
     fuel: r => ({
       id: r.id, vehicleId: r.vehicle_id, driverId: r.driver_id, date: d10(r.date),
-      liters: num(r.liters), amount: num(r.amount), pricePerL: num(r.price_per_l),
+      liters: num(r.liters), amount: num(r.amount), currency: r.currency === 'ALL' ? 'ALL' : 'EUR',
+      invoiceAmount: r.invoice_amount === null || r.invoice_amount === undefined ? num(r.amount) : num(r.invoice_amount),
+      pricePerL: num(r.price_per_l), invoicePricePerL: r.invoice_price_per_l === null || r.invoice_price_per_l === undefined ? num(r.price_per_l) : num(r.invoice_price_per_l),
       odometer: num(r.odometer), station: r.station || '', status: r.status || 'pending_review',
       receiptUrl: r.receipt_url || ''
     }),
@@ -5619,11 +5712,14 @@ navigate('dashboard');
       file_name: o.fileName || null, file_url: o.fileUrl || null, size: num(o.size),
       ocr_text: o.ocrText || null, uploaded_by: o.uploadedBy }),
     purchases: o => ({ by_id: o.by, vendor: o.vendor, date: o.date || null, total: num(o.total),
-      currency: o.currency || 'EUR', status: o.status, items: o.items || [],
+      currency: o.currency === 'ALL' ? 'ALL' : 'EUR', invoice_total: num(o.invoiceTotal === undefined ? o.total : o.invoiceTotal),
+      status: o.status, items: o.items || [], invoice_items: o.invoiceItems || o.items || [],
       receipt_url: o.receiptUrl || null, ocr_text: o.ocrText || null }),
     fuel: o => ({ vehicle_id: o.vehicleId, driver_id: o.driverId, date: o.date || null,
-      liters: num(o.liters), amount: num(o.amount), price_per_l: num(o.pricePerL),
-      odometer: num(o.odometer), station: o.station || null, status: o.status,
+      liters: num(o.liters), amount: num(o.amount), currency: o.currency === 'ALL' ? 'ALL' : 'EUR',
+      invoice_amount: num(o.invoiceAmount === undefined ? o.amount : o.invoiceAmount),
+      invoice_price_per_l: num(o.invoicePricePerL === undefined ? o.pricePerL : o.invoicePricePerL),
+      price_per_l: num(o.pricePerL), odometer: num(o.odometer), station: o.station || null, status: o.status,
       receipt_url: o.receiptUrl || null }),
     equipment: o => ({ code: o.code, name: o.name, category: o.category, location: o.location || null,
       status: o.status, next_due: o.nextDue || null }),
@@ -5649,6 +5745,41 @@ navigate('dashboard');
     inspections: 'inspections', leave: 'leave_requests', users: 'profiles',
     notifications: 'notifications', vehicles: 'vehicles', templates: 'inspection_templates', departments: 'departments'
   };
+  const SETTINGS_SCOPE = 'default';
+
+  async function terhiqSettings() {
+    const rows = await api('/rest/v1/som_settings?scope=eq.' + SETTINGS_SCOPE + '&select=scope,settings,revision,updated_at,updated_by');
+    const r = rows && rows[0];
+    return {
+      available: true,
+      scope: SETTINGS_SCOPE,
+      value: r && r.settings ? normalizeSettings(r.settings) : null,
+      revision: r ? Number(r.revision) || 0 : 0,
+      updatedAt: r && r.updated_at ? r.updated_at : null,
+      updatedBy: r && r.updated_by ? r.updated_by : null
+    };
+  }
+
+  async function ruajSettings(value, expectedRevision) {
+    const raw = await api('/rest/v1/rpc/som_save_settings', {
+      method: 'POST',
+      body: {
+        p_scope: SETTINGS_SCOPE,
+        p_settings: normalizeSettings(value),
+        p_expected_revision: Number.isFinite(Number(expectedRevision)) ? Number(expectedRevision) : 0
+      }
+    });
+    const r = Array.isArray(raw) ? raw[0] : raw;
+    return {
+      ok: !!(r && r.ok),
+      conflict: !!(r && r.conflict),
+      scope: r && r.scope ? r.scope : SETTINGS_SCOPE,
+      value: r && r.settings ? normalizeSettings(r.settings) : null,
+      revision: r ? Number(r.revision) || 0 : 0,
+      updatedAt: r && r.updated_at ? r.updated_at : null,
+      updatedBy: r && r.updated_by ? r.updated_by : null
+    };
+  }
 
   async function terhiqGjithcka() {
     const dalje = {};
@@ -5667,6 +5798,14 @@ navigate('dashboard');
       (ups || []).forEach(u => { (by[u.task_id] = by[u.task_id] || []).push({ by: u.by_id, at: u.at, note: u.note || '', progress: num(u.progress) }); });
       (dalje.tasks || []).forEach(t => { t.updates = by[t.id] || []; });
     } catch (e) { /* pa përditësime */ }
+    /* Cilësimet kanë versionim dhe nuk futen te koleksionet e zakonshme. Nëse
+       migrimi SQL s'është aplikuar ende, ruajmë null dhe nuk prekim lokalen. */
+    try {
+      dalje.settingsState = await terhiqSettings();
+    } catch (e) {
+      dalje.settingsState = null;
+      console.warn('[SOM] terheqja e cilësimeve dështoi: ' + e.message);
+    }
     return dalje;
   }
 
@@ -5707,7 +5846,8 @@ navigate('dashboard');
 
   /* ---------------------------------------------------------------- 7. Nisja */
   window.SOMLink = {
-    aktiv: modulAktiv, keSesion, online, terhiqGjithcka, dergoRresht,
+    aktiv: modulAktiv, keSesion, online, terhiqGjithcka, terhiqSettings,
+    ruajSettings, dergoRresht,
     uuid,
     /* thërritet pas login-it: mbush S-në me të dhëna reale */
     async aplikoSburen() {
@@ -5981,6 +6121,49 @@ navigate('dashboard');
        pajisja e re/demo → zëvendësim i plotë si më parë. */
     const lokale = (typeof window.__somGjendja === 'function') ? window.__somGjendja() : null;
     const isCloud = !!(lokale && lokale._cloud);
+    const lokaleSettings = normalizeSettings(lokale && lokale.settings);
+    const remoteSettingsState = db && db.settingsState && db.settingsState.available ? db.settingsState : null;
+    const remoteSettings = remoteSettingsState && remoteSettingsState.value
+      ? normalizeSettings(remoteSettingsState.value) : null;
+    const remoteRevision = remoteSettingsState ? Number(remoteSettingsState.revision) || 0 : 0;
+    const oldSettingsSync = lokale && lokale._settingsSync;
+    let settings = lokaleSettings;
+    let settingsSync = oldSettingsSync || null;
+    if (remoteSettings) {
+      let dirty = false;
+      let conflicts = oldSettingsSync && Array.isArray(oldSettingsSync.conflicts) ? oldSettingsSync.conflicts.slice(-10) : [];
+      if (oldSettingsSync && oldSettingsSync.dirty) {
+        const baseRevision = Number(oldSettingsSync.baseRevision ?? oldSettingsSync.revision) || 0;
+        if (baseRevision === remoteRevision) {
+          /* Pajisja lokale ka ndryshime që reja ende s'i ka parë. */
+          settings = lokaleSettings;
+          dirty = !window.__somSettingsEqual(settings, remoteSettings);
+        } else {
+          const merged = window.__somMergeSettings(
+            oldSettingsSync.baseSettings || defaultSettings(), lokaleSettings, remoteSettings, false
+          );
+          settings = merged.settings;
+          dirty = !window.__somSettingsEqual(settings, remoteSettings);
+          if (merged.conflicts.length) {
+            conflicts.push({ at: new Date().toISOString(), remoteRevision, paths: merged.conflicts });
+          }
+        }
+      } else if (!oldSettingsSync && !window.__somSettingsEqual(lokaleSettings, normalizeSettings(defaultSettings()))) {
+        /* Migrim nga versionet e vjetra: konfigurimi i personalizuar lokal
+           ruhet dhe dërgohet; një pajisje e re me default merr konfigurimin e resë. */
+        settings = lokaleSettings;
+        dirty = !window.__somSettingsEqual(settings, remoteSettings);
+      } else {
+        settings = remoteSettings;
+      }
+      settingsSync = {
+        scope: remoteSettingsState.scope || 'default', available: true,
+        revision: remoteRevision, baseRevision: remoteRevision,
+        baseSettings: remoteSettings, dirty, conflicts: conflicts.slice(-10),
+        updatedAt: remoteSettingsState.updatedAt || null,
+        updatedBy: remoteSettingsState.updatedBy || null
+      };
+    }
     function bashko(emri, renu) {
       const cloud = Array.isArray(renu) ? renu : [];
       if (!isCloud || !Array.isArray(lokale[emri])) return cloud;
@@ -6004,7 +6187,8 @@ navigate('dashboard');
       notifications: bashko('notifications', db.notifications),
       leave: bashko('leave', db.leave),
       sysorders: bashko('sysorders', db.sysorders),
-      settings: normalizeSettings(lokale && lokale.settings),
+      settings,
+      _settingsSync: settingsSync,
       session: { userId: u.id },
       protocolSeq: Number(lokale && lokale.protocolSeq) || 0,
       _cloud: true
@@ -6167,6 +6351,58 @@ navigate('dashboard');
     return (typeof window.__somGjendja === 'function') ? window.__somGjendja() : null;
   }
 
+  /* Cilësimet përdorin optimistic locking në Supabase. Një version i vjetër
+     nuk hidhet mbi versionin e ri: merret përsëri, bëhet merge fushë-më-fushë
+     dhe riprovohet me revision-in e fundit. */
+  async function sinkronizoSettings() {
+    const S = gjendja();
+    const meta = S && S._settingsSync;
+    if (!S || !meta || meta.available === false || !meta.dirty || !window.SOMLink.ruajSettings) {
+      return { ndryshuar: 0, gabim: null };
+    }
+    try {
+      let result = await window.SOMLink.ruajSettings(S.settings, meta.revision);
+      let conflicts = Array.isArray(meta.conflicts) ? meta.conflicts.slice(-10) : [];
+      if (result.conflict) {
+        const remote = result.value || normalizeSettings(defaultSettings());
+        const merged = window.__somMergeSettings(
+          meta.baseSettings || normalizeSettings(defaultSettings()), S.settings, remote, false
+        );
+        S.settings = merged.settings;
+        if (merged.conflicts.length) {
+          conflicts.push({ at: new Date().toISOString(), remoteRevision: result.revision, paths: merged.conflicts });
+          if (typeof window.toast === 'function') window.toast('⚠️ Konflikti i konfigurimit u bashkua — versioni i resë ruhet për fushat e përbashkëta');
+        }
+        meta.baseSettings = remote;
+        meta.baseRevision = result.revision;
+        meta.revision = result.revision;
+        meta.conflicts = conflicts.slice(-10);
+        if (window.__somSettingsEqual(S.settings, remote)) {
+          result = { ok: true, conflict: false, value: remote, revision: result.revision,
+            updatedAt: result.updatedAt, updatedBy: result.updatedBy };
+        } else {
+          result = await window.SOMLink.ruajSettings(S.settings, result.revision);
+        }
+      }
+      if (!result.ok) throw new Error('Supabase nuk pranoi versionin e ri të konfigurimit');
+      const saved = normalizeSettings(result.value || S.settings);
+      S.settings = saved;
+      S._settingsSync = Object.assign({}, meta, {
+        available: true, scope: result.scope || meta.scope || 'default',
+        revision: result.revision, baseRevision: result.revision,
+        baseSettings: saved, dirty: false,
+        updatedAt: result.updatedAt || null, updatedBy: result.updatedBy || null,
+        conflicts: conflicts.slice(-10)
+      });
+      /* save() këtu është i sigurt: punon=true ndalon një sinkronizim
+         rekursiv, ndërsa normalizuesi ruan snapshot-in lokal. */
+      if (typeof window.save === 'function') window.save();
+      return { ndryshuar: 1, gabim: null };
+    } catch (e) {
+      return { ndryshuar: 0, gabim: e.message || 'konfigurimi nuk u sinkronizua' };
+    }
+  }
+
   /* krahaso një koleksion: kthen {shto:[], ndrysho:[], fshij:[id]} */
   function krahaso(emri, lista) {
     const vjetra = banka[emri] || [];
@@ -6204,7 +6440,12 @@ navigate('dashboard');
 
     punon = true;
     let ndryshuar = 0;
+    let gabimKyProces = null;
     try {
+      const ds = await sinkronizoSettings();
+      ndryshuar += ds.ndryshuar || 0;
+      if (ds.gabim) gabimKyProces = ds.gabim;
+
       for (const emri in MAP) {
         if (!S[emri]) continue;
         const d = krahaso(emri, S[emri]);
@@ -6223,16 +6464,22 @@ navigate('dashboard');
         }
       }
       ruajBanken();
-      gabime = 0;
+      if (!gabimKyProces) gabime = 0;
     } catch (e) {
+      gabimKyProces = e.message;
       gabime++;
       window.SOM_SYNC_ERR = e.message;
       console.warn('[SOM] sinkronizimi dështoi:', e.message);
     } finally {
       punon = false;
     }
+    if (gabimKyProces) {
+      gabime = Math.max(1, gabime);
+      window.SOM_SYNC_ERR = gabimKyProces;
+      console.warn('[SOM] sinkronizimi dështoi:', gabimKyProces);
+    }
     if (meZorë && !ndryshuar) { /* asgjë për të dërguar */ }
-    return { ndryshuar, gabim: gabime ? window.SOM_SYNC_ERR : null };
+    return { ndryshuar, gabim: gabimKyProces || null };
   }
 
   /* ------------------------------------------------------------ kapja e save() */
@@ -6258,7 +6505,10 @@ navigate('dashboard');
     /* thirret pas login-it: banka fillestare = ajo që sapo u ngarkua */
     vendosBanken(db) {
       banka = {};
-      for (const k in db) banka[k] = JSON.parse(JSON.stringify(db[k] || []));
+      for (const k in db || {}) {
+        if (k === 'settingsState' || k === '_settingsSync') continue;
+        banka[k] = JSON.parse(JSON.stringify(db[k] || []));
+      }
       ruajBanken();
     },
     gjendjaBazes() { return banka; },

@@ -20,6 +20,7 @@ class FrontendSettingsAuditTest(unittest.TestCase):
     def _run_node(self, body):
         if not self.node:
             self.skipTest('Node.js nuk gjendet në ambientin e testit')
+        body = 'global.window = globalThis;\n' + body
         result = subprocess.run(
             [self.node, '-e', body], capture_output=True, text=True, timeout=10
         )
@@ -52,12 +53,44 @@ class FrontendSettingsAuditTest(unittest.TestCase):
               "if (money(2, 'EUR') !== '€2.00') throw new Error(money(2, 'EUR'));\n"
               "S.settings.currency = 'EUR';\n"
               "if (money(2) !== '€2.00') throw new Error(money(2));\n"
+              "S.settings.currency = 'ALL';\n"
+              "if (toBaseAmount(100, 'ALL') !== 1) throw new Error('invoice conversion failed');\n"
+        )
+
+    def test_merge_i_cilësimeve_nuk_humb_fushat_dhe_bllokon_mbishkrimin(self):
+        start = self.html.index('function defaultSettings()')
+        end = self.html.index('// ---------------- Seed data ----------------', start)
+        helpers = self.html[start:end]
+        self._run_node(
+            "let S = {settings: {}};\n"
+            + helpers
+            + "const m = __somMergeSettings("
+              "{currency:'EUR', vat:20, company:{name:'A', nui:'1'}, future:{keep:'base'}},"
+              "{currency:'ALL', vat:0, company:{name:'A', nui:'2'}, future:{keep:'local'}},"
+              "{currency:'EUR', vat:20, company:{name:'B', nui:'1'}, remoteOnly:true, future:{keep:'remote'}},"
+              "false);\n"
+              "if (m.settings.currency !== 'ALL' || m.settings.vat !== 0) throw new Error('local changes lost');\n"
+              "if (m.settings.company.name !== 'B' || m.settings.company.nui !== '2') throw new Error('nested merge failed');\n"
+              "if (m.settings.remoteOnly !== true) throw new Error('new fields lost');\n"
+              "if (!m.conflicts.includes('future.keep')) throw new Error('conflict not recorded');\n"
+              "if (m.settings.future.keep !== 'remote') throw new Error('remote conflict policy failed');\n"
         )
 
     def test_ndryshimet_e_gjendjes_kalojne_ne_normalizues(self):
         self.assertIn('S.settings = normalizeSettings(S.settings);', self.html)
         self.assertIn('const incomingSettings = nova.settings', self.html)
         self.assertNotIn('S = data; save(); currentUserId =', self.html)
+
+    def test_konfigurimi_cloud_dhe_monedha_e_fatures_jane_te_versionuara(self):
+        self.assertIn('settingsState', self.html)
+        self.assertIn('/rest/v1/som_settings?', self.html)
+        self.assertIn('/rest/v1/rpc/som_save_settings', self.html)
+        self.assertIn('invoiceCurrency()', self.html)
+        self.assertNotIn("total, currency: 'EUR', status: 'pending_review'", self.html)
+        schema = Path(__file__).resolve().parents[1].joinpath('supabase_setup.sql').read_text()
+        self.assertIn('create table if not exists public.som_settings', schema)
+        self.assertIn('create or replace function public.som_save_settings', schema)
+        self.assertIn('som_settings_conflicts', schema)
 
 
 if __name__ == '__main__':
