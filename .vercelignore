@@ -1,0 +1,6 @@
+# Projekti i Vercel-it është vetëm API-ja OCR (Flask). Front-end-i dhe dokumentacioni
+# shërbehen diku tjetër dhe nuk duhet të bëhen pjesë e deploy-it.
+soc.html
+index.html
+docs/
+supabase_setup.sql
