@@ -1,3 +1,5 @@
+# opencv-python nuk instalohet drejtpërdrejt: shimi në vendor/opencv_python
+# sjell opencv-python-headless (pa libGL, që mungon në serverless).
 rapidocr-onnxruntime==1.4.4
 ./vendor/opencv_python
 flask==3.1.3
