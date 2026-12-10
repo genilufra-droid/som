@@ -735,7 +735,11 @@ def name_gaps(page_img, box, line_text, name, ocr=None, bgr=None):
         cols = [c for wl in wcols for c in wl]
         if not text or len(cols) != len(text) or not ncol:
             return None
-        cxs = sorted(c / float(ncol) * (x1 - x0) for c in cols)
+        # Recognizer-i kthen një kolonë për çdo shkronjë të tekstit, përfshirë hapësirat
+        # (kur i lexon fjalët veç), ndërsa pozicionet indeksohen sipas tekstit pa hapësira:
+        # kolonat e hapësirave hiqen, përndryshe kufijtë dalin të zhvendosur djathtas.
+        cxs = sorted(c / float(ncol) * (x1 - x0)
+                     for ch, c in zip(text, cols) if not ch.isspace())
         ts = re.sub(r'\s+', '', line_text)
         fs = re.sub(r'\s+', '', text)
         a = len(re.sub(r'\s+', '', line_text[:pos]))
