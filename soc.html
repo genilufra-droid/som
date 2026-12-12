@@ -6519,6 +6519,16 @@ navigate('dashboard');
     }
   };
 
+  function provoSinkronizimin() {
+    if (window.SOMLink && window.SOMLink.online()) {
+      sinkronizo(true);
+    }
+  }
+  window.addEventListener('online', () => setTimeout(provoSinkronizimin, 250));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') setTimeout(provoSinkronizimin, 250);
+  });
+
   ngarkoBanken();
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', kap);
   else kap();

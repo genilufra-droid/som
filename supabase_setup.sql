@@ -2,8 +2,9 @@
    SOM — hapësira për skanimet (fatura/kuponat PDF dhe foto)
    Projekt: hxqojwvegkdrhhvpyhlc
    Si të drejtohet: Supabase Dashboard → SQL Editor → New query
-   → paste këtë → Run. 100% SHTESË: nuk ndryshon dhe nuk fshin
-   asnjë të dhënë ekzistuese. Mund të rregullohet sa herë do.
+   → paste këtë → Run. SHTESË PA FSHIRJE TË DHËNASH: krijon strukturën
+   e re, ruan të dhënat ekzistuese dhe heq vetëm politikat e pasigurta.
+   Mund të rregullohet sa herë do.
    ============================================================ */
 begin;
 
@@ -44,7 +45,7 @@ returns boolean
 language sql
 stable
 security definer
-set search_path = public
+set search_path = pg_catalog, public
 as $$
   select exists (
     select 1 from public.profiles
@@ -91,7 +92,7 @@ returns table (
 )
 language plpgsql
 security definer
-set search_path = public
+set search_path = pg_catalog, public
 as $$
 declare
   v_remote public.som_settings%rowtype;
@@ -215,17 +216,80 @@ alter table public.fuel_receipts add column if not exists station text;
 alter table public.fuel_receipts add column if not exists status text default 'pending_review';
 alter table public.fuel_receipts add column if not exists receipt_url text;
 
-/* 4) Siguria: vetëm përdoruesit e identifikuar lexojnë/shkruajnë */
+/* 4) Siguria: hiq politikat e vjetra permissive dhe përdor RLS
+   sipas identitetit/rolit. Kjo nuk fshin asnjë rresht. */
 alter table public.purchases enable row level security;
 alter table public.fuel_receipts enable row level security;
+grant select, insert, update, delete on public.purchases to authenticated;
+grant select, insert, update, delete on public.fuel_receipts to authenticated;
+
+create or replace function public.som_is_manager_or_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = pg_catalog, public
+as $$
+  select exists (
+    select 1 from public.profiles
+    where id = auth.uid()
+      and role in ('manager', 'coordinator', 'admin')
+  );
+$$;
+
+revoke all on function public.som_is_manager_or_admin() from public;
+grant execute on function public.som_is_manager_or_admin() to authenticated;
 
 drop policy if exists "som_purchases_all" on public.purchases;
-create policy "som_purchases_all" on public.purchases
-  for all to authenticated using (true) with check (true);
+drop policy if exists "p_pur_select" on public.purchases;
+drop policy if exists "p_pur_insert" on public.purchases;
+drop policy if exists "p_pur_admin" on public.purchases;
+drop policy if exists "som_purchases_select" on public.purchases;
+drop policy if exists "som_purchases_insert" on public.purchases;
+drop policy if exists "som_purchases_modify" on public.purchases;
+
+create policy "som_purchases_select" on public.purchases
+  for select to authenticated
+  using (by_id = auth.uid() or public.som_is_manager_or_admin());
+
+create policy "som_purchases_insert" on public.purchases
+  for insert to authenticated
+  with check (by_id = auth.uid());
+
+create policy "som_purchases_modify" on public.purchases
+  for update to authenticated
+  using (public.som_is_manager_or_admin())
+  with check (public.som_is_manager_or_admin());
+
+create policy "som_purchases_delete" on public.purchases
+  for delete to authenticated
+  using (public.som_is_manager_or_admin());
 
 drop policy if exists "som_fuel_all" on public.fuel_receipts;
-create policy "som_fuel_all" on public.fuel_receipts
-  for all to authenticated using (true) with check (true);
+drop policy if exists "p_fuel_select" on public.fuel_receipts;
+drop policy if exists "p_fuel_insert" on public.fuel_receipts;
+drop policy if exists "p_fuel_admin" on public.fuel_receipts;
+drop policy if exists "som_fuel_select" on public.fuel_receipts;
+drop policy if exists "som_fuel_insert" on public.fuel_receipts;
+drop policy if exists "som_fuel_modify" on public.fuel_receipts;
+drop policy if exists "som_fuel_delete" on public.fuel_receipts;
+
+create policy "som_fuel_select" on public.fuel_receipts
+  for select to authenticated
+  using (driver_id = auth.uid() or public.som_is_manager_or_admin());
+
+create policy "som_fuel_insert" on public.fuel_receipts
+  for insert to authenticated
+  with check (driver_id = auth.uid());
+
+create policy "som_fuel_modify" on public.fuel_receipts
+  for update to authenticated
+  using (public.som_is_manager_or_admin())
+  with check (public.som_is_manager_or_admin());
+
+create policy "som_fuel_delete" on public.fuel_receipts
+  for delete to authenticated
+  using (public.som_is_manager_or_admin());
 
 /* 5) Bucket-i i skedarëve origjinalë: foto + PDF (maks. 20 MB, publik me lidhje të padëshifrueshme) */
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)

@@ -91,6 +91,15 @@ class FrontendSettingsAuditTest(unittest.TestCase):
         self.assertIn('create table if not exists public.som_settings', schema)
         self.assertIn('create or replace function public.som_save_settings', schema)
         self.assertIn('som_settings_conflicts', schema)
+        self.assertIn('som_is_manager_or_admin', schema)
+        self.assertIn('drop policy if exists "som_purchases_all"', schema)
+        self.assertIn('drop policy if exists "som_fuel_all"', schema)
+        self.assertNotIn('create policy "som_purchases_all"', schema)
+        self.assertNotIn('create policy "som_fuel_all"', schema)
+        self.assertIn('set search_path = pg_catalog, public', schema)
+        self.assertIn('som_purchases_delete', schema)
+        self.assertIn('som_fuel_delete', schema)
+        self.assertIn('grant select, insert, update, delete on public.purchases', schema)
 
 
 if __name__ == '__main__':
