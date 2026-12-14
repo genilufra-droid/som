@@ -611,16 +611,19 @@ def parse(lines):
                 out['vendor'] = matches[0][2]
                 break
 
-    # Emër firmë me shërbim ligjor (SHPK etj.) — sinjali më i fortë, kërkohet i pari.
-    # Kufizohet te fillimi i dokumentit (seksioni i bankave është në fund — jo furnitor).
-    for t, s, b in texts[:25]:
-        tl = t.lower()
-        if 'bank' in tl or 'banka' in tl:
-            continue
-        if _vendor_ok(t) and re.search(
-                r'\b(SHPK|SH\.P\.K|SH\.PK|SH\.A|LLC|L\.L\.C|LTD|PLC|DOOEL|DOO|GMBH|INC)\b', t, re.I):
-            out['vendor'] = t
-            break
+    # Emër firmë me shërbim ligjor (SHPK etj.) — sinjali më i fortë vetëm
+    # kur nuk u gjet më herët një shitës i ankoruar me NIPT/domain/etiketë.
+    # Përndryshe emri i blerësit (shpesh me "SHPK") mund të mbishkruajë
+    # furnitorin e gjetur në krye të dokumentit.
+    if not out['vendor']:
+        for t, s, b in texts[:25]:
+            tl = t.lower()
+            if 'bank' in tl or 'banka' in tl:
+                continue
+            if _vendor_ok(t) and re.search(
+                    r'\b(SHPK|SH\.P\.K|SH\.PK|SH\.A|LLC|L\.L\.C|LTD|PLC|DOOEL|DOO|GMBH|INC)\b', t, re.I):
+                out['vendor'] = t
+                break
     if not out['vendor']:
         for t, s, b in texts[:4]:
             if _vendor_ok(t):

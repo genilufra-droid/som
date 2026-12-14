@@ -12,6 +12,65 @@ def line(text, x0, y0, x1, y1=None):
 
 
 class TabelaFatureTest(unittest.TestCase):
+    def test_go_shipping_nuk_zevendesohen_me_bleresin_shpk(self):
+        """Fatura 3615/2026: blerësi me SHPK nuk duhet të mbishkruajë shitësin."""
+        extracted_text = '''
+GO SHIPPING ALBANIA
+NIPT: L52118502V
+Rr. Themistokli Germenji, ZK 8270 (pallati LID),
+Apartamenti nr 4, Kati i dyte, Nr pasurie 2/119, vol 12, Tirane
+Adresa :
+,
+Tirane
+FATURË
+BLERËSI:
+Biobes Shpk
+Adresa: Sopez 53 Gradisht, Divjake, 9021
+Qyteti: LUSHNJE
+Shteti: ALB
+NIPT: L43904401I
+Data: 14-12-2026 10:13:54
+Numri: 3615/2026
+Operatori: os501uk838
+jo958az408
+Vendi i ushtrimit të veprimtarisë :
+Afati i pagesës: 14-12-2026
+Mënyra e pagesës: Transaksion nga
+llogaria
+Kursi i këmbimit : EUR 1x89.43
+Data e furnizimit : 14-12-2026
+Transport detar Bl 281810940/
+CAAU4803782
+Shënime:
+Lloji i faturës: Faturë tatimore
+Artikulli/ Shërbimi Kodi Njësia Sasia Çmimi pa TVSH Vlefta pa TVSH TVSH Vlefta me TVSH
+FREIGHT CNTR FRD Cope 1.00 2,195.00 2,195.00 0.00 2,195.00
+Nivelet e TVSH
+TVSH Vlera pa TVSH Vlera e TVSH
+0% 2195 0
+Total pa TVSH 2,195.00 EUR
+TVSH 0.00 EUR
+Total me TVSH 2,195.00 EUR
+Total pa TVSH 196,298.85 LEK
+TVSH 0.00 LEK
+Total me TVSH 196,298.85 LEK
+Llogaritë
+Banka SWIFT IBAN Monedha
+Raiffeisen Bank sh.a SGSBALTX AL05202110370000000021332830 EUR
+NSLF: 6AC6434773BF5FFA94B89B3B7691AC90
+NIVF: c024cc36-9a7f-4d8d-b54b-6351dc8a7750
+'''.strip()
+        lines = [
+            (text, 1.0, box(0, index * 20, 1000, index * 20 + 18))
+            for index, text in enumerate(extracted_text.splitlines())
+        ]
+
+        result = parse(lines)
+
+        self.assertEqual(result['vendor'], 'GO SHIPPING ALBANIA')
+        self.assertNotEqual(result['vendor'], 'Biobes Shpk')
+        self.assertEqual(result['nuis'], 'L52118502V')
+
     def test_argopak_zbulon_kolonat_dhe_data_e_fatures(self):
         """Rasti i skanuar ARGOPAK pa e futur faturën në repo."""
         lines = [
