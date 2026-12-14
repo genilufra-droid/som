@@ -70,6 +70,56 @@ NIVF: c024cc36-9a7f-4d8d-b54b-6351dc8a7750
         self.assertEqual(result['vendor'], 'GO SHIPPING ALBANIA')
         self.assertNotEqual(result['vendor'], 'Biobes Shpk')
         self.assertEqual(result['nuis'], 'L52118502V')
+        self.assertEqual(result['buyer'], 'Biobes Shpk')
+        self.assertEqual(result['buyerNuis'], 'L439044011')
+
+    def test_etiketa_nipt_e_ndare_nuk_zgjedh_bleresin(self):
+        lines = [
+            line('GO SHIPPING ALBANIA', 20, 20, 180),
+            line('NIPT:', 20, 45, 60),
+            line('L52118502V', 80, 45, 150),
+            line('BLERËSI:', 20, 90, 80),
+            line('Biobes Shpk', 20, 115, 120),
+            line('NIPT:', 20, 140, 60),
+            line('L43904401I', 80, 140, 150),
+        ]
+
+        result = parse(lines)
+
+        self.assertEqual(result['vendor'], 'GO SHIPPING ALBANIA')
+        self.assertEqual(result['nuis'], 'L52118502V')
+        self.assertEqual(result['buyer'], 'Biobes Shpk')
+        self.assertEqual(result['buyerNuis'], 'L439044011')
+
+    def test_inferon_kolonat_edhe_kur_titujt_nuk_njihen(self):
+        """Sasia, njësia dhe çmimi gjenden nga koordinatat/arithmetic, jo nga emri i titullit."""
+        lines = []
+        # Titujt nuk japin kuptim dhe kolonat janë në renditje jo standarde:
+        # përshkrimi | vlera | çmimi | njësia | sasia.
+        for text, x in [
+            ('Column A', 20), ('Column B', 120), ('Column C', 220),
+            ('Column D', 320), ('Column E', 400),
+        ]:
+            lines.append(line(text, x, 100, x + 70))
+        for y, name, qty, price, total in [
+            (135, 'Widget', '2', '12.00', '24.00'),
+            (170, 'Gadget', '3', '4.00', '12.00'),
+        ]:
+            for text, x, width in [
+                (name, 20, 70), (total, 120, 50), (price, 220, 45),
+                ('pcs', 320, 35), (qty, 400, 25),
+            ]:
+                lines.append(line(text, x, y, x + width))
+
+        result = parse(lines)
+
+        self.assertEqual(result['items'], [
+            {'name': 'Widget', 'qty': 2.0, 'unit': 'pcs', 'price': 12.0},
+            {'name': 'Gadget', 'qty': 3.0, 'unit': 'pcs', 'price': 4.0},
+        ])
+        self.assertEqual(result['subtotal'], 36.0)
+        self.assertEqual(result['total'], 36.0)
+        self.assertEqual(result['table_confidence'], 0.65)
 
     def test_argopak_zbulon_kolonat_dhe_data_e_fatures(self):
         """Rasti i skanuar ARGOPAK pa e futur faturën në repo."""
@@ -163,6 +213,119 @@ NIVF: c024cc36-9a7f-4d8d-b54b-6351dc8a7750
         self.assertEqual(result['vat'], 0.0)
         self.assertEqual(result['vat_rate'], 0)
         self.assertEqual(result['total'], 3500.0)
+
+    def test_monedia_baze_fiton_kundervleren_e_konvertuar(self):
+        lines = [
+            line('Description', 20, 100, 140),
+            line('Unit', 180, 100, 220),
+            line('Qty', 250, 100, 285),
+            line('Unit price', 320, 100, 400),
+            line('Net amount', 420, 100, 510),
+            line('VAT', 530, 100, 565),
+            line('Total', 600, 100, 650),
+            line('Freight', 20, 135, 80),
+            line('pcs', 180, 135, 215),
+            line('1', 250, 135, 265),
+            line('2195.00', 320, 135, 385),
+            line('2195.00', 420, 135, 485),
+            line('0.00', 530, 135, 565),
+            line('2195.00', 600, 135, 665),
+            line('Total pa TVSH', 420, 170, 510),
+            line('2,195.00 EUR', 560, 170, 650),
+            line('TVSH', 530, 188, 565),
+            line('0.00 EUR', 560, 188, 650),
+            line('Total me TVSH', 600, 206, 680),
+            line('2,195.00 EUR', 560, 206, 650),
+            # Kundërvlera në lekë nuk duhet të zëvendësojë EUR-in.
+            line('Total pa TVSH', 420, 240, 510),
+            line('196,298.85 LEK', 550, 240, 680),
+            line('TVSH', 530, 258, 565),
+            line('0.00 LEK', 560, 258, 650),
+            line('Total me TVSH', 600, 276, 680),
+            line('196,298.85 LEK', 550, 276, 680),
+        ]
+
+        result = parse(lines)
+
+        self.assertEqual(result['total'], 2195.0)
+        self.assertEqual(result['subtotal'], 2195.0)
+        self.assertEqual(result['vat'], 0.0)
+        self.assertEqual(result['currency'], 'EUR')
+        self.assertEqual(result['items'], [{
+            'name': 'Freight', 'qty': 1.0, 'unit': 'pcs', 'price': 2195.0,
+        }])
+
+    def test_titujt_holandisht_zbulohen_sipas_kuptimit(self):
+        lines = [
+            line('Dutch Services BV', 20, 20, 160),
+            line('Omschrijving', 20, 100, 140),
+            line('Eenheid', 180, 100, 230),
+            line('Aantal', 250, 100, 300),
+            line('Eenheidsprijs', 320, 100, 420),
+            line('Bedrag excl. btw', 440, 100, 560),
+            line('Btw', 580, 100, 615),
+            line('Bedrag incl. btw', 640, 100, 770),
+            line('Dienst', 20, 135, 80),
+            line('uur', 180, 135, 220),
+            line('2', 250, 135, 270),
+            line('12.50', 320, 135, 375),
+            line('25.00', 440, 135, 495),
+            line('5.00', 580, 135, 620),
+            line('30.00', 640, 135, 695),
+            line('Subtotaal', 440, 170, 520),
+            line('25.00 EUR', 640, 170, 730),
+            line('Btw', 580, 188, 615),
+            line('5.00 EUR', 640, 188, 730),
+            line('Totaal', 640, 206, 700),
+            line('30.00 EUR', 640, 206, 730),
+        ]
+
+        result = parse(lines)
+
+        self.assertEqual(result['vendor'], 'Dutch Services BV')
+        self.assertEqual(result['items'], [{
+            'name': 'Dienst', 'qty': 2.0, 'unit': 'uur', 'price': 12.5,
+        }])
+        self.assertEqual(result['subtotal'], 25.0)
+        self.assertEqual(result['vat'], 5.0)
+        self.assertEqual(result['total'], 30.0)
+        self.assertEqual(result['currency'], 'EUR')
+
+    def test_renditja_e_kolonave_mund_te_ndryshoje(self):
+        lines = [
+            line('Acme Logistics', 20, 20, 160),
+            line('Description', 20, 100, 140),
+            line('Total incl VAT', 170, 100, 270),
+            line('Unit price', 300, 100, 380),
+            line('Unit', 410, 100, 450),
+            line('Quantity', 480, 100, 550),
+            line('VAT', 580, 100, 615),
+            line('Net amount', 650, 100, 740),
+            line('Service', 20, 135, 80),
+            line('hour', 410, 135, 450),
+            line('2', 480, 135, 500),
+            line('12.50', 300, 135, 355),
+            line('5.00', 580, 135, 620),
+            line('30.00', 170, 135, 225),
+            line('25.00', 650, 135, 705),
+            line('Subtotal', 650, 170, 720),
+            line('25.00 EUR', 170, 170, 250),
+            line('VAT', 580, 188, 615),
+            line('5.00 EUR', 170, 188, 250),
+            line('Grand total', 170, 206, 250),
+            line('30.00 EUR', 170, 206, 250),
+        ]
+
+        result = parse(lines)
+
+        self.assertEqual(result['vendor'], 'Acme Logistics')
+        self.assertEqual(result['items'], [{
+            'name': 'Service', 'qty': 2.0, 'unit': 'hour', 'price': 12.5,
+        }])
+        self.assertEqual(result['subtotal'], 25.0)
+        self.assertEqual(result['vat'], 5.0)
+        self.assertEqual(result['total'], 30.0)
+        self.assertEqual(result['currency'], 'EUR')
 
     def test_tituj_anglisht_dhe_njesi_dalin_nga_pozicioni(self):
         lines = [

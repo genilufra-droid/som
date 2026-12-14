@@ -161,6 +161,8 @@ create table if not exists public.purchases (
   id uuid primary key,
   by_id uuid,
   vendor text,
+  buyer text,
+  buyer_nuis text,
   date date,
   total numeric,
   currency text default 'EUR',
@@ -174,6 +176,8 @@ create table if not exists public.purchases (
 );
 alter table public.purchases add column if not exists by_id uuid;
 alter table public.purchases add column if not exists vendor text;
+alter table public.purchases add column if not exists buyer text;
+alter table public.purchases add column if not exists buyer_nuis text;
 alter table public.purchases add column if not exists date date;
 alter table public.purchases add column if not exists total numeric;
 alter table public.purchases add column if not exists currency text default 'EUR';

@@ -4559,18 +4559,23 @@ function renderOcrModal() {
       <div class="ocr-steps" id="ocr-step">Po zbulohet dokumenti…</div>`;
   } else if (d.step === 4) {
     const r = d.data;
+    const invoiceCur = r.currency === 'ALL' ? 'ALL' : r.currency === 'EUR' ? 'EUR' : invoiceCurrency();
     body = `${!r.total ? `<div class="lock-note" style="background:#fff8e8;border-color:#ffe0a8;color:#8a5a00">⚠️ Totali nuk u gjet automatikisht — plotësojeni me dorë.</div>` : ''}
-    <div class="info-note">✅ OCR lexoi faturën — <b>saktësi ${Math.round((r.confidence||0)*100)}%</b>${r.seconds ? ' · ' + r.seconds + 's' : ''}. Kontrolloni dhe korrigjoni para ruajtjes.${r.invoiceNo ? '<br>Nr. fature: <b>' + esc(r.invoiceNo) + '</b>' : ''}${r.nuis ? ' · NUIS: <b>' + esc(r.nuis) + '</b>' : ''}</div>
+    <div class="info-note">✅ OCR lexoi faturën — <b>saktësi ${Math.round((r.confidence||0)*100)}%</b>${r.seconds ? ' · ' + r.seconds + 's' : ''}. Kontrolloni dhe korrigjoni para ruajtjes.${r.invoiceNo ? '<br>Nr. fature: <b>' + esc(r.invoiceNo) + '</b>' : ''}${r.nuis ? ' · NUIS furnitori: <b>' + esc(r.nuis) + '</b>' : ''}${r.buyerNuis ? ' · NIPT blerësi: <b>' + esc(r.buyerNuis) + '</b>' : ''}</div>
     <div class="frow">
       <div class="f"><label>Furnitori</label><input type="text" id="oc-vendor" value="${esc(r.vendor)}"></div>
       <div class="f"><label>Data</label><input type="date" id="oc-date" value="${r.date}"></div>
+    </div>
+    <div class="frow">
+      <div class="f"><label>Blerësi</label><input type="text" id="oc-buyer" value="${esc(r.buyer || '')}"></div>
+      <div class="f"><label>NIPT i blerësit</label><input type="text" id="oc-buyer-nuis" value="${esc(r.buyerNuis || '')}"></div>
     </div>
     <div class="f"><label>Artikujt</label>
       ${r.items.map((i, ix) => `<div class="frow" style="margin-bottom:6px"><input type="text" id="oc-in-${ix}" value="${esc(i.name)}"><div style="display:flex;gap:6px"><input type="number" id="oc-iq-${ix}" value="${i.qty}" min="1" style="width:70px"><input type="number" id="oc-ip-${ix}" value="${i.price}" step="0.01" style="width:100px"></div></div>`).join('')}
     </div>
     <div class="frow">
       <div class="f"><label>Totali i faturës</label><input type="number" id="oc-total" value="${r.total}" step="0.01"></div>
-      <div class="f"><label>Monedha e faturës</label><select id="oc-currency"><option value="EUR" ${invoiceCurrency() === 'EUR' ? 'selected' : ''}>Euro (€)</option><option value="ALL" ${invoiceCurrency() === 'ALL' ? 'selected' : ''}>Lekë (L)</option></select></div>
+      <div class="f"><label>Monedha e faturës</label><select id="oc-currency"><option value="EUR" ${invoiceCur === 'EUR' ? 'selected' : ''}>Euro (€)</option><option value="ALL" ${invoiceCur === 'ALL' ? 'selected' : ''}>Lekë (L)</option></select></div>
     </div>
     <div class="muted small">Vlerat ruhen në euro si bazë raportimi; monedha e faturës ruhet veçmas nga monedha e shfaqjes.</div>
     ${r.ocrText ? `<details><summary style="cursor:pointer;font-size:12px;color:var(--muted);font-weight:600;padding:6px 0">Teksti i lexuar nga OCR (${(r.ocrText.match(/\n/g)||[]).length + 1} rreshta)</summary><div class="ocr-field" style="font-weight:400;font-size:11.5px;font-family:ui-monospace,monospace;white-space:pre-wrap;max-height:160px;overflow:auto;margin-top:6px">${esc(r.ocrText)}</div></details>` : ''}`;
@@ -4610,8 +4615,10 @@ async function ocrRunScan() {
     if (!r.items || !r.items.length) r.items = [{ name: 'Artikull (plotësoje)', qty: 1, price: r.total || 0 }];
     ocrDraft.data = {
       vendor: r.vendor || 'Furnitor i panjohur',
+      buyer: r.buyer || '', buyerNuis: r.buyerNuis || '',
       date: r.date || today(),
       total: r.total || 0,
+      currency: r.currency || '',
       items: r.items,
       ocrText: r.ocrText || '', confidence: r.confidence || 0,
       invoiceNo: r.invoiceNo || '', nuis: r.nuis || '', vat: r.vat || null, seconds: sek
@@ -4642,7 +4649,9 @@ async function ocrSavePurchase() {
   const invoiceItems = items.map(i => ({ name: i.name, qty: i.qty, price: i.price }));
   const invoiceTotal = +$('#oc-total').value || 0;
   const baseItems = items.map(i => ({ name: i.name, qty: i.qty, price: toBaseAmount(i.price, currency) }));
-  S.purchases.unshift({ id: uid(), by: currentUserId, vendor: $('#oc-vendor').value || r.vendor, date: $('#oc-date').value || today(),
+  S.purchases.unshift({ id: uid(), by: currentUserId, vendor: $('#oc-vendor').value || r.vendor,
+    buyer: $('#oc-buyer').value || r.buyer || '', buyerNuis: $('#oc-buyer-nuis').value || r.buyerNuis || '',
+    date: $('#oc-date').value || today(),
     total: Math.round(toBaseAmount(invoiceTotal, currency) * 100) / 100, invoiceTotal, currency,
     status: 'pending_review', receiptUrl, items: baseItems, invoiceItems,
     ocrText: ocrDraft.data?.ocrText || '', ocrConfidence: ocrDraft.data?.confidence || null });
@@ -5650,7 +5659,7 @@ navigate('dashboard');
       ocrText: r.ocr_text || '', uploadedBy: r.uploaded_by
     }),
     purchases: r => ({
-      id: r.id, by: r.by_id, vendor: r.vendor, date: d10(r.date), total: num(r.total),
+      id: r.id, by: r.by_id, vendor: r.vendor, buyer: r.buyer || '', buyerNuis: r.buyer_nuis || '', date: d10(r.date), total: num(r.total),
       invoiceTotal: r.invoice_total === null || r.invoice_total === undefined ? num(r.total) : num(r.invoice_total),
       currency: r.currency === 'ALL' ? 'ALL' : 'EUR', status: r.status || 'pending_review',
       items: r.items || [], invoiceItems: r.invoice_items || r.items || [],
@@ -5711,7 +5720,8 @@ navigate('dashboard');
       date: o.date || null, expires_at: o.expiresAt || null, keywords: o.keywords || [],
       file_name: o.fileName || null, file_url: o.fileUrl || null, size: num(o.size),
       ocr_text: o.ocrText || null, uploaded_by: o.uploadedBy }),
-    purchases: o => ({ by_id: o.by, vendor: o.vendor, date: o.date || null, total: num(o.total),
+    purchases: o => ({ by_id: o.by, vendor: o.vendor, buyer: o.buyer || null, buyer_nuis: o.buyerNuis || null,
+      date: o.date || null, total: num(o.total),
       currency: o.currency === 'ALL' ? 'ALL' : 'EUR', invoice_total: num(o.invoiceTotal === undefined ? o.total : o.invoiceTotal),
       status: o.status, items: o.items || [], invoice_items: o.invoiceItems || o.items || [],
       receipt_url: o.receiptUrl || null, ocr_text: o.ocrText || null }),

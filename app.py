@@ -187,11 +187,15 @@ def _merge_page_results(results):
                 out['items'].append(item)
     # Fushat e dokumentit kërkohen në të gjitha faqet; totali i faqes së fundit
     # ka përparësi kur dokumenti është i ndarë në faqe.
-    for field in ('vendor', 'date', 'invoiceNo', 'nuis', 'plate'):
+    for field in ('vendor', 'buyer', 'date', 'invoiceNo', 'nuis', 'buyerNuis', 'plate', 'currency'):
         for result in results:
             if result.get(field):
                 out[field] = result[field]
                 break
+    for result in results:
+        if result.get('table_confidence') is not None:
+            out['table_confidence'] = max(float(out.get('table_confidence') or 0),
+                                          float(result['table_confidence']))
     for field in ('total', 'subtotal', 'vat', 'vat_rate', 'liter', 'pricePerL'):
         for result in reversed(results):
             if result.get(field) is not None:
@@ -206,15 +210,39 @@ def _merge_page_results(results):
 
 
 def _pdf_text_lines(img):
-    """PDF me tekst të brendshëm → rreshta (saktësi 100%); null nëse tekst i pamjaftueshëm."""
+    """PDF me tekst të brendshëm → qeliza me koordinata reale.
+
+    Mos e kthe PDF-në në rreshta pa kuti: kështu humbet marrëdhënia mes
+    titullit dhe kolonës, sidomos kur fatura ka dy monedha ose disa tabela.
+    PDFium i njeh drejtkëndëshat e tekstit; i përdorim si qeliza OCR dhe
+    normalizojmë boshtin Y në drejtimin sipër-poshtë që përdor RapidOCR.
+    """
     import io
     import pypdfium2 as pdfium
+
     doc = pdfium.PdfDocument(io.BytesIO(img))
-    parts = [doc[i].get_textpage().get_text_range() for i in range(min(len(doc), 5))]
-    lns = [x.strip() for x in '\n'.join(parts).replace('\r', '\n').split('\n') if x.strip()]
-    if len(' '.join(lns)) < 150:
+    out = []
+    total_chars = 0
+    for page_index in range(min(len(doc), 5)):
+        page = doc[page_index]
+        textpage = page.get_textpage()
+        rect_count = textpage.count_rects()
+        _page_w, page_h = page.get_size()
+        for rect_index in range(rect_count):
+            left, bottom, right, top = textpage.get_rect(rect_index)
+            text = textpage.get_text_bounded(left, bottom, right, top)
+            text = ' '.join(str(text or '').replace('\r', ' ').replace('\n', ' ').split())
+            if not text:
+                continue
+            # PDF coordinates grow upward; parser-i i tabelës punon me Y që
+            # rritet poshtë, si kutitë e OCR-it.
+            y0, y1 = page_h - top, page_h - bottom
+            box = [[left, y0], [right, y0], [right, y1], [left, y1]]
+            out.append((text, 1.0, box))
+            total_chars += len(text)
+    if total_chars < 150 or not out:
         return None
-    return [(x, 1.0, [[0, 0], [1, 0], [1, 1], [0, 1]]) for x in lns]
+    return out
 
 
 def _score(d):
@@ -246,10 +274,13 @@ AI_PROMPT = (
     "Return ONLY a JSON object with exactly these keys:\n"
     "{\n"
     ' "vendor": string|null,      // seller/shop/company; for a personal slip use the document title (e.g. "FLETE-DALJE")\n'
+    ' "buyer": string|null,       // customer/buyer name when printed\n'
     ' "date": string|null,        // YYYY-MM-DD; 2-digit years: <70 -> 20xx, else 19xx\n'
     ' "invoiceNo": string|null,   // e.g. "3449/2026"\n'
-    ' "nuis": string|null,        // NIPT/NUS tax id\n'
-    ' "total": number|null,       // grand total incl. tax\n'
+    ' "nuis": string|null,        // seller NIPT/NUS tax id\n'
+    ' "buyerNuis": string|null,   // buyer/customer NIPT/NUS tax id\n'
+    ' "currency": "EUR"|"ALL"|"USD"|"GBP"|"CHF"|null, // currency printed on the invoice\n'
+    ' "total": number|null,       // grand total incl. tax, in the printed currency\n'
     ' "subtotal": number|null,    // total excl. tax\n'
     ' "vat": number|null,         // tax amount\n'
     ' "vat_rate": number|null,    // percent, e.g. 20\n'
@@ -285,10 +316,14 @@ def _ai_normalize(d):
     """JSON-i i Gemini -> i njëjti strukturë si parse() lokalja."""
     if not isinstance(d, dict):
         return None
-    out = {'vendor': None, 'date': None, 'total': None, 'subtotal': None, 'vat': None,
-           'vat_rate': None, 'liter': None, 'pricePerL': None, 'plate': None,
-           'invoiceNo': None, 'nuis': None, 'items': []}
-    for k in ('vendor', 'date', 'invoiceNo', 'nuis', 'plate'):
+    out = {'vendor': None, 'buyer': None, 'date': None, 'total': None,
+           'subtotal': None, 'vat': None, 'vat_rate': None, 'liter': None,
+           'pricePerL': None, 'plate': None, 'invoiceNo': None, 'nuis': None,
+           'buyerNuis': None, 'currency': None, 'items': []}
+    currency = str(d.get('currency') or '').upper().strip()
+    if currency in {'EUR', 'ALL', 'USD', 'GBP', 'CHF'}:
+        out['currency'] = currency
+    for k in ('vendor', 'buyer', 'date', 'invoiceNo', 'nuis', 'buyerNuis', 'plate'):
         v = d.get(k)
         if v not in (None, ''):
             out[k] = str(v).strip()
