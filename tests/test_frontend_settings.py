@@ -80,6 +80,8 @@ class FrontendSettingsAuditTest(unittest.TestCase):
         self.assertIn('S.settings = normalizeSettings(S.settings);', self.html)
         self.assertIn('const incomingSettings = nova.settings', self.html)
         self.assertNotIn('S = data; save(); currentUserId =', self.html)
+        self.assertIn('sinkronizimNePritje = true', self.html)
+        self.assertIn('function retrySettingsSync()', self.html)
 
     def test_konfigurimi_cloud_dhe_monedha_e_fatures_jane_te_versionuara(self):
         self.assertIn('settingsState', self.html)
@@ -90,6 +92,8 @@ class FrontendSettingsAuditTest(unittest.TestCase):
         schema = Path(__file__).resolve().parents[1].joinpath('supabase_setup.sql').read_text()
         self.assertIn('create table if not exists public.som_settings', schema)
         self.assertIn('create or replace function public.som_save_settings', schema)
+        self.assertIn('update public.som_settings as s', schema)
+        self.assertIn('where s.scope = p_scope', schema)
         self.assertIn('som_settings_conflicts', schema)
         self.assertIn('som_is_manager_or_admin', schema)
         self.assertIn('drop policy if exists "som_purchases_all"', schema)

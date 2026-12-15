@@ -5394,6 +5394,34 @@ function cancelLeave(id) {
 }
 
 // ---------------- Konfigurimi i kompanisë ----------------
+function settingsSyncNote() {
+  const meta = S && S._settingsSync;
+  if (!meta || meta.available === false) {
+    return '<div class="muted small" style="margin:8px 0 12px">💾 Ruhet në këtë pajisje. Sinkronizimi cloud nuk është aktiv.</div>';
+  }
+  if (window.SOM_SYNC_ERR) {
+    return '<div class="info-note" style="margin:8px 0 12px;background:#fff8e8;border-color:#f4c97a;color:#8a5a00">⚠️ Konfigurimi u ruajt lokalisht, por cloud-i nuk e pranoi ende. <button class="btn ghost sm" onclick="retrySettingsSync()">Provo përsëri</button><br><span class="small">' + esc(window.SOM_SYNC_ERR) + '</span></div>';
+  }
+  if (meta.dirty) {
+    return '<div class="muted small" style="margin:8px 0 12px">⏳ Ndryshimet ruhen lokalisht dhe po sinkronizohen në cloud…</div>';
+  }
+  return '<div class="muted small" style="margin:8px 0 12px">☁️ Konfigurimi është sinkronizuar · versioni ' + esc(String(meta.revision || 0)) + '</div>';
+}
+function retrySettingsSync() {
+  if (!window.SOMSync || typeof window.SOMSync.sinkronizo !== 'function') {
+    toast('💾 Konfigurimi është ruajtur lokalisht');
+    return;
+  }
+  toast('⏳ Po provohet sinkronizimi i konfigurimit…');
+  window.SOMSync.sinkronizo(true).then(result => {
+    if (result && result.gabim) {
+      toast('⚠️ Sinkronizimi dështoi: ' + esc(result.gabim));
+      return;
+    }
+    refresh();
+    toast('✅ Konfigurimi u sinkronizua në cloud');
+  });
+}
 function renderSettings() {
   const c = S.settings.company || {};
   const stockKeys = Object.keys(S.settings.stock || {});
@@ -5409,6 +5437,7 @@ function renderSettings() {
   <div class="grid2">
     <div class="panel">
       <h2>🏢 Të dhënat e kompanisë</h2>
+      ${settingsSyncNote()}
       <div class="f"><label>Emri i kompanisë</label><input type="text" id="cf-name" value="${esc(c.name || '')}" ${onlyCoord ? 'disabled' : ''}></div>
       <div class="frow">
         <div class="f"><label>NUI (numri unik)</label><input type="text" id="cf-nui" value="${esc(c.nui || '')}" ${onlyCoord ? 'disabled' : ''}></div>
@@ -5463,7 +5492,14 @@ function saveSettings() {
   S.settings.supervisor = S.settings.supervisor || {};
   S.settings.supervisor.enabled = $('#cf-boss').value === '1';
   save(); refresh();
-  toast('✅ Konfigurimi u ruajt — hyn në çdo raport dhe në kokën e PDF-së');
+  toast('✅ Konfigurimi u ruajt në këtë pajisje dhe po sinkronizohet — hyn në çdo raport dhe në kokën e PDF-së');
+  setTimeout(() => {
+    const meta = S && S._settingsSync;
+    if (meta && meta.available !== false && !meta.dirty && !window.SOM_SYNC_ERR) {
+      toast('☁️ Konfigurimi u sinkronizua në cloud');
+    }
+    if (currentView === 'settings' && meta && !meta.dirty) refresh();
+  }, 650);
 }
 function addDept() {
   const v = $('#cf-dept').value.trim();
@@ -6137,8 +6173,10 @@ navigate('dashboard');
     const isCloud = !!(lokale && lokale._cloud);
     const lokaleSettings = normalizeSettings(lokale && lokale.settings);
     const remoteSettingsState = db && db.settingsState && db.settingsState.available ? db.settingsState : null;
-    const remoteSettings = remoteSettingsState && remoteSettingsState.value
-      ? normalizeSettings(remoteSettingsState.value) : null;
+    /* Edhe kur tabela është bosh, default-et trajtohen si version 0 dhe
+       ndryshimet lokale mund të krijojnë rreshtin e parë në cloud. */
+    const remoteSettings = remoteSettingsState
+      ? normalizeSettings(remoteSettingsState.value || defaultSettings()) : null;
     const remoteRevision = remoteSettingsState ? Number(remoteSettingsState.revision) || 0 : 0;
     const oldSettingsSync = lokale && lokale._settingsSync;
     let settings = lokaleSettings;
@@ -6348,6 +6386,7 @@ navigate('dashboard');
   let banka = null;          /* gjendja e fundit e njohur nga serveri */
   let radha = [];            /* ndryshime në pritje */
   let punon = false;
+  let sinkronizimNePritje = false;
   let gabime = 0;
 
   function sigurisht(x) { try { return JSON.stringify(x); } catch (e) { return ''; } }
@@ -6448,7 +6487,12 @@ navigate('dashboard');
 
   async function sinkronizo(meZorë) {
     if (!window.SOMLink || !window.SOMLink.keSesion()) return { ndryshuar: 0, gabim: 'pa sesion' };
-    if (punon) return { ndryshuar: 0, gabim: 'në proces' };
+    if (punon) {
+      /* Një ndryshim i dytë gjatë request-it të parë nuk humbet: cikli
+         aktual mbaron dhe nis edhe një sinkronizim me gjendjen më të re. */
+      sinkronizimNePritje = true;
+      return { ndryshuar: 0, gabim: null, queued: true };
+    }
     const S = gjendja();
     if (!S || !S._cloud) return { ndryshuar: 0, gabim: 'jo në re' };
 
@@ -6491,9 +6535,17 @@ navigate('dashboard');
       gabime = Math.max(1, gabime);
       window.SOM_SYNC_ERR = gabimKyProces;
       console.warn('[SOM] sinkronizimi dështoi:', gabimKyProces);
+    } else {
+      gabime = 0;
+      window.SOM_SYNC_ERR = '';
+    }
+    const kishteRadhe = sinkronizimNePritje;
+    sinkronizimNePritje = false;
+    if (kishteRadhe && window.SOMLink && window.SOMLink.online()) {
+      setTimeout(() => sinkronizo(true), 0);
     }
     if (meZorë && !ndryshuar) { /* asgjë për të dërguar */ }
-    return { ndryshuar, gabim: gabimKyProces || null };
+    return { ndryshuar, gabim: gabimKyProces || null, queued: kishteRadhe };
   }
 
   /* ------------------------------------------------------------ kapja e save() */

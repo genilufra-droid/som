@@ -108,14 +108,14 @@ begin
     raise exception 'konfigurimi duhet të jetë objekt JSON';
   end if;
 
-  update public.som_settings
+  update public.som_settings as s
      set settings = p_settings,
-         revision = revision + 1,
+         revision = s.revision + 1,
          updated_at = now(),
          updated_by = auth.uid()
-   where scope = p_scope
-     and revision = coalesce(p_expected_revision, 0)
-   returning * into v_saved;
+   where s.scope = p_scope
+     and s.revision = coalesce(p_expected_revision, 0)
+   returning s.* into v_saved;
 
   if found then
     return query select true, false, v_saved.scope, v_saved.settings,
@@ -123,9 +123,9 @@ begin
     return;
   end if;
 
-  select * into v_remote
-    from public.som_settings
-   where scope = p_scope
+  select s.* into v_remote
+    from public.som_settings as s
+   where s.scope = p_scope
    for share;
 
   if not found then
