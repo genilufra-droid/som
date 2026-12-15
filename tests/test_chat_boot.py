@@ -45,6 +45,37 @@ class ChatBootFrontendAuditTest(unittest.TestCase):
         self.assertIn("Së pari shto pajisjen te Pajisjet", self.html)
         self.assertIn("Nuk ke nevojë të plotësosh formular", self.html)
 
+    def test_confirmation_preview_shows_the_creation_contract(self):
+        for label in ("Lloji", "Titulli", "Përgjegjësi", "Afati", "Prioriteti", "Pajisja"):
+            self.assertIn(f"<span class=\"pv-label\">{label}</span>", self.html)
+        self.assertIn("Konfirmo dhe krijo detyrën", self.html)
+        self.assertIn("Konfirmo dhe krijo inspektimin", self.html)
+        self.assertIn("chatBootEquipmentChoice", self.html)
+        self.assertIn("CHAT_BOOT.pending", self.html)
+
+    def test_transactional_rpc_is_idempotent_and_keeps_audit_text(self):
+        schema = Path(__file__).resolve().parents[1].joinpath("supabase_supervisor.sql").read_text()
+        setup = Path(__file__).resolve().parents[1].joinpath("supabase_setup.sql").read_text()
+        for sql in (schema, setup):
+            self.assertIn("create table if not exists public.som_chat_boot_requests", sql)
+            self.assertIn("request_key text primary key", sql)
+            self.assertIn("on conflict (request_key) do nothing", sql)
+            self.assertIn("source_request_id", sql)
+            self.assertIn("create unique index if not exists sys_orders_chat_boot_request_uniq", sql)
+            self.assertIn("create unique index if not exists notifications_chat_boot_request_uniq", sql)
+            self.assertIn("source_text", sql)
+        self.assertIn("async chatBootKrijo(kind, payload)", self.html)
+        self.assertIn("request_id: pending.requestId", self.html)
+        self.assertIn("/rest/v1/rpc/som_chat_boot_create", self.html)
+        for column in ("object_id uuid", "kind text", "order_id uuid", "notification_id uuid", "owner_id uuid"):
+            self.assertIn(column, schema)
+
+    def test_cloud_errors_do_not_create_a_second_local_copy(self):
+        self.assertIn("Cloud-i nuk e konfirmoi ruajtjen", self.html)
+        self.assertIn("sinkronizoChatBoot", self.html)
+        self.assertIn("të njëjtin requestId", self.html)
+        self.assertIn("sourceRequestId", self.html)
+
 
 if __name__ == "__main__":
     unittest.main()
