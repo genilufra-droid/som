@@ -16,6 +16,10 @@ class MultiTenantSaaSAuditTest(unittest.TestCase):
     def test_frontend_has_onboarding_context_invites_and_billing_hooks(self):
         for marker in (
             "/rest/v1/rpc/som_get_context",
+            "som_tenant_memberships?select=user_id,role,status,tenant_id",
+            "membersById",
+            "membershipStatus",
+
             "/rest/v1/rpc/som_create_tenant",
             "/rest/v1/rpc/som_accept_invite",
             "/rest/v1/rpc/som_create_invite",

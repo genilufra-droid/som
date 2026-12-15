@@ -6419,7 +6419,8 @@ navigate('dashboard');
       reason: r.reason || '', decidedBy: r.decided_by || null, at: r.created_at
     }),
     users: r => ({
-      id: r.id, name: r.full_name, role: r.role, dept: r.dept || '', tech: !!r.tech, email: r.email || ''
+      id: r.id, name: r.full_name, role: r.role, dept: r.dept || '', tech: !!r.tech, email: r.email || '',
+      active: r.active !== false, membershipStatus: r.active === false ? 'suspended' : 'active'
     }),
     notifications: r => ({
       id: r.id, userId: r.user_id, type: r.type, title: r.title, body: r.body || '',
@@ -6601,6 +6602,15 @@ navigate('dashboard');
     } catch (e) {
       dalje.plans = [];
       console.warn('[SOM] katalogu i planeve dështoi: ' + e.message);
+    }
+    /* Statusi dhe roli administrativ ruhen te memberships. Nëse migrimi i
+       anëtarëve nuk është ende i pranishëm, profile-t e zakonshme vazhdojnë
+       të punojnë si fallback dhe UI-ja nuk bllokohet. */
+    try {
+      dalje.tenantMembers = await api('/rest/v1/som_tenant_memberships?select=user_id,role,status,tenant_id');
+    } catch (e) {
+      dalje.tenantMembers = [];
+      console.warn('[SOM] statuset e anëtarëve dështuan: ' + e.message);
     }
     return dalje;
   }
@@ -6999,8 +7009,20 @@ navigate('dashboard');
   window.SOMNis = function (db, profili) {
     const u = siPerdorues(profili);
 
-    /* përdoruesit: lista e plotë + unë (edhe nëse RLS fsheh të tjerët) */
-    let users = (db.users || []).slice();
+    /* përdoruesit: lista e plotë + unë (edhe nëse RLS fsheh të tjerët).
+       Roli/statusi merret nga memberships kur endpoint-i është i disponueshëm;
+       profile.active mbetet fallback për instalimet para migration-it. */
+    const membersById = {};
+    (db.tenantMembers || []).forEach(m => { if (m && m.user_id) membersById[m.user_id] = m; });
+    let users = (db.users || []).map(x => {
+      const m = membersById[x.id] || {};
+      const membershipStatus = m.status || x.membershipStatus || (x.active === false ? 'suspended' : 'active');
+      return Object.assign({}, x, {
+        role: m.role || x.role,
+        active: membershipStatus === 'active' && x.active !== false,
+        membershipStatus
+      });
+    });
     if (!users.some(x => x.id === u.id)) users.unshift(u);
 
     /* Bashkimi me lokalen: pajisja që ka qenë më parë në re (_cloud) i mban
