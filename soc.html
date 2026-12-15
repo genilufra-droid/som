@@ -6092,6 +6092,7 @@ navigate('dashboard');
       id: r.id, title: r.title, desc: r.description || '', ownerId: r.owner_id, createdBy: r.created_by,
       dept: r.dept || '', priority: r.priority || 'normal', status: r.status || 'open',
       planType: r.plan_type || 'one_off', dueDate: d10(r.due_date), progress: num(r.progress),
+      source: r.source || 'manual',
       locked: !!r.locked, delayReason: r.delay_reason || '', delayReviewed: !!r.delay_reviewed,
       completedAt: r.completed_at || null, updates: []
     }),
@@ -6136,7 +6137,7 @@ navigate('dashboard');
     inspections: r => ({
       id: r.id, equipmentId: r.equipment_id, templateId: r.template_id, inspectorId: r.inspector_id,
       scheduledAt: d10(r.scheduled_at), performedAt: r.performed_at || null,
-      status: r.status || 'scheduled', overall: r.overall || null, items: r.items || []
+      status: r.status || 'scheduled', overall: r.overall || null, items: r.items || [], source: r.source || 'manual'
     }),
     leave: r => ({
       id: r.id, userId: r.user_id, type: r.type || 'annual', from: d10(r.from_date),
@@ -6160,7 +6161,7 @@ navigate('dashboard');
   const DB = {
     tasks: o => ({ title: o.title, description: o.desc || null, owner_id: o.ownerId, created_by: o.createdBy,
       dept: o.dept || null, priority: o.priority, status: o.status, plan_type: o.planType,
-      due_date: o.dueDate || null, progress: num(o.progress), locked: !!o.locked,
+      due_date: o.dueDate || null, progress: num(o.progress), source: o.source || 'manual', locked: !!o.locked,
       delay_reason: o.delayReason || null, delay_reviewed: !!o.delayReviewed, completed_at: o.completedAt || null }),
     sysorders: o => ({ type: o.type, ref_id: o.refId || null, user_id: o.userId, title: o.title,
       detail: o.detail || null, sev: o.sev, due_at: o.dueAt || null, status: o.status,
@@ -6188,7 +6189,7 @@ navigate('dashboard');
       fix: o.fix || null, parts: o.parts || [] }),
     inspections: o => ({ equipment_id: o.equipmentId, template_id: o.templateId || null,
       inspector_id: o.inspectorId, scheduled_at: o.scheduledAt || null, performed_at: o.performedAt || null,
-      status: o.status, overall: o.overall || null, items: o.items || [] }),
+      status: o.status, overall: o.overall || null, items: o.items || [], source: o.source || 'manual' }),
     leave: o => ({ user_id: o.userId, type: o.type, from_date: o.from, to_date: o.to,
       days: num(o.days), status: o.status, reason: o.reason || null, decided_by: o.decidedBy || null }),
     notifications: o => ({ user_id: o.userId, type: o.type, title: o.title, body: o.body || null, read: !!o.read }),
@@ -6317,8 +6318,11 @@ navigate('dashboard');
     /* eprori i vërtetë në server */
     async eproriNeRe() {
       const r = await api('/rest/v1/rpc/som_supervisor_tick', { method: 'POST', body: {} });
+      let b = [];
+      try { b = await api('/rest/v1/rpc/som_chat_boot_tick', { method: 'POST', body: {} }); } catch (e) { console.warn('[SOM] Chat Boot server tick:', e.message); }
       const o = (r && r[0]) || { created: 0, escalated: 0, closed_auto: 0, total_open: 0 };
-      return { krijuar: o.created, eskaluar: o.escalated, mbyllur: o.closed_auto, hapur: o.total_open };
+      const c = (b && b[0]) || { created: 0, escalated: 0, closed_auto: 0, total_open: 0 };
+      return { krijuar: o.created + c.created, eskaluar: o.escalated + c.escalated, mbyllur: o.closed_auto + c.closed_auto, hapur: o.total_open + c.total_open };
     },
     async protokolli() { return await api('/rest/v1/rpc/next_protocol', { method: 'POST', body: {} }); },
     /* fshirje rreshti */

@@ -29,6 +29,17 @@ class ChatBootFrontendAuditTest(unittest.TestCase):
         self.assertIn("document.addEventListener('visibilitychange'", self.html)
         self.assertIn("window.runSupervisorBackground(true)", self.html)
 
+    def test_chat_boot_source_is_persisted_for_server_side_cron(self):
+        schema = Path(__file__).resolve().parents[1].joinpath("supabase_supervisor.sql").read_text()
+        setup = Path(__file__).resolve().parents[1].joinpath("supabase_setup.sql").read_text()
+        self.assertIn("source: r.source || 'manual'", self.html)
+        self.assertIn("source: o.source || 'manual'", self.html)
+        self.assertIn("/rest/v1/rpc/som_chat_boot_tick", self.html)
+        self.assertIn("add column if not exists source", schema)
+        self.assertIn("som_chat_boot_tick", schema)
+        self.assertIn("som_chat_boot_hourly", schema)
+        self.assertIn("som_chat_boot_tick", setup)
+
     def test_inspection_only_asks_for_the_missing_equipment(self):
         self.assertIn("chatBootConfirmInspection", self.html)
         self.assertIn("Së pari shto pajisjen te Pajisjet", self.html)
