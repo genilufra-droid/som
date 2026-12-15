@@ -125,6 +125,50 @@
   .filterbar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:14px; }
   .filterbar input[type=text], .filterbar input[type=date], .filterbar select { padding:8px 11px; border:1px solid var(--line); border-radius:9px; font-size:13px; background:#fff; }
   .filterbar input[type=text] { min-width:220px; }
+
+  /* ---------- Konfigurimet: layout i thjeshtë dhe i fokusuar ---------- */
+  .settings-page { max-width:1120px; margin:0 auto; }
+  .settings-top { display:flex; align-items:flex-end; justify-content:space-between; gap:18px; margin-bottom:16px; }
+  .settings-top .kicker { color:var(--blue); font-size:10px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; margin-bottom:4px; }
+  .settings-top h2 { font-size:21px; line-height:1.2; margin:0; }
+  .settings-top p { color:var(--muted); font-size:12.5px; margin-top:5px; }
+  .settings-tools { display:flex; align-items:center; gap:8px; flex:none; }
+  .settings-layout { display:grid; grid-template-columns:minmax(0,1.6fr) minmax(260px,.78fr); gap:16px; align-items:start; }
+  .settings-main { padding:22px 24px; margin-bottom:0; }
+  .settings-card-title { display:flex; align-items:center; gap:12px; margin-bottom:2px; }
+  .settings-icon { width:40px; height:40px; border-radius:12px; display:flex; align-items:center; justify-content:center; background:#eef2ff; color:var(--blue); font-size:20px; flex:none; }
+  .settings-card-title h2 { margin:0; font-size:17px; }
+  .settings-card-title p { color:var(--muted); font-size:12px; margin-top:3px; }
+  .settings-main .info-note { margin-top:16px; }
+  .settings-section { border-top:1px solid var(--line); margin-top:20px; padding-top:18px; }
+  .settings-section h3 { font-size:13px; font-weight:800; margin-bottom:3px; }
+  .settings-section-note { color:var(--muted); font-size:11.5px; margin-bottom:12px; }
+  .settings-section .frow { margin-bottom:0; }
+  .settings-actions { display:flex; align-items:center; justify-content:space-between; gap:12px; border-top:1px solid var(--line); margin-top:20px; padding-top:17px; }
+  .settings-save-hint { color:var(--muted); font-size:11.5px; line-height:1.35; }
+  .settings-side { display:flex; flex-direction:column; gap:16px; }
+  .settings-side .panel { margin-bottom:0; }
+  .settings-side h2 { margin-bottom:10px; }
+  .settings-chips { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px; }
+  .settings-inline-form { display:flex; gap:7px; }
+  .settings-inline-form input { min-width:0; flex:1; }
+  .settings-help { color:var(--muted); font-size:11.5px; line-height:1.45; margin-bottom:12px; }
+  .settings-action-stack { display:grid; gap:8px; }
+  .settings-action-stack .btn { justify-content:center; width:100%; }
+  .settings-secondary { display:grid; grid-template-columns:1.25fr 1fr; gap:16px; margin-top:16px; }
+  .settings-secondary .panel { margin-bottom:0; }
+  @media (max-width:960px) {
+    .settings-layout, .settings-secondary { grid-template-columns:1fr; }
+  }
+  @media (max-width:620px) {
+    .settings-top { align-items:flex-start; flex-direction:column; gap:10px; }
+    .settings-tools { width:100%; }
+    .settings-tools .export-group { width:100%; }
+    .settings-tools .export-group .btn { flex:1; justify-content:center; }
+    .settings-main { padding:18px 15px; }
+    .settings-actions { align-items:stretch; flex-direction:column; }
+    .settings-actions .btn { width:100%; justify-content:center; }
+  }
   .tabs { display:flex; gap:4px; border-bottom:2px solid var(--line); margin-bottom:16px; flex-wrap:wrap; }
   .tab { padding:9px 14px; font-size:13px; font-weight:600; color:var(--muted); cursor:pointer; border-bottom:2px solid transparent; margin-bottom:-2px; }
   .tab.active { color:var(--blue); border-bottom-color:var(--blue); }
@@ -5420,62 +5464,101 @@ function renderSettings() {
   const stockKeys = Object.keys(S.settings.stock || {});
   const onlyCoord = !isCoord();
   return `
-  <div class="filterbar">
-    ${exportBtn()}
-    <div style="flex:1"></div>
-    <button class="btn gray" onclick="exportBackup()">💾 Shkarko kopje rezervë</button>
-    <button class="btn gray" onclick="importBackup()">♻️ Rikthe nga kopja</button>
-  </div>
-  ${onlyCoord ? '<div class="info-note">🔒 Vetëm koordinatori mund të ndryshojë konfigurimin. Mund ta shikoni, por jo ta ruani.</div>' : ''}
-  <div class="grid2">
-    <div class="panel">
-      <h2>🏢 Të dhënat e kompanisë</h2>
-      ${settingsSyncNote()}
-      <div class="f"><label>Emri i kompanisë</label><input type="text" id="cf-name" value="${esc(c.name || '')}" ${onlyCoord ? 'disabled' : ''}></div>
-      <div class="frow">
-        <div class="f"><label>NUI (numri unik)</label><input type="text" id="cf-nui" value="${esc(c.nui || '')}" ${onlyCoord ? 'disabled' : ''}></div>
-        <div class="f"><label>Adresa</label><input type="text" id="cf-addr" value="${esc(c.addr || '')}" ${onlyCoord ? 'disabled' : ''}></div>
+  <div class="settings-page">
+    <div class="settings-top">
+      <div>
+        <div class="kicker">Administrimi</div>
+        <h2>Konfigurimi i kompanisë</h2>
+        <p>Një vend për të dhënat, monedhën dhe rregullat e sistemit.</p>
       </div>
-      <div class="frow">
-        <div class="f"><label>Monedha kryesore e sistemit</label><select id="cf-currency" ${onlyCoord ? 'disabled' : ''}>
-          <option value="EUR" ${cur() === 'EUR' ? 'selected' : ''}>Euro (€)</option>
-          <option value="ALL" ${cur() === 'ALL' ? 'selected' : ''}>Lekë (L)</option>
-        </select></div>
-        <div class="f"><label>Kursi: 1 € = ? L</label><input type="number" id="cf-rate" value="${rateEL()}" step="0.1" min="0.000001" ${onlyCoord ? 'disabled' : ''}></div>
-      </div>
-      <div class="frow">
-        <div class="f"><label>Ditë pushimi në vit</label><input type="number" id="cf-leave" value="${leaveDaysTotal()}" min="0" max="60" ${onlyCoord ? 'disabled' : ''}></div>
-        <div class="f"><label>TVSH (%) — çmimet janë me TVSH të përfshirë</label><input type="number" id="cf-vat" value="${vatRate()}" min="0" max="30" ${onlyCoord ? 'disabled' : ''}></div>
-      </div>
-      <div class="frow">
-        <div class="f"><label>Eprori automatik</label><select id="cf-boss" ${onlyCoord ? 'disabled' : ''}>
-          <option value="1" ${S.settings.supervisor?.enabled !== false ? 'selected' : ''}>Aktiv — lëshon urdhra vetë</option>
-          <option value="0" ${S.settings.supervisor?.enabled === false ? 'selected' : ''}>Joaktiv</option>
-        </select></div>
-        <div class="f"><label>Monedha aplikohet te</label><div class="muted small" style="padding:10px 0">Raportet, faturat, karburanti dhe PDF-të</div></div>
-      </div>
-      <button class="btn primary" onclick="saveSettings()" ${onlyCoord ? 'disabled' : ''}>Ruaj konfigurimin</button>
+      <div class="settings-tools">${exportBtn()}</div>
     </div>
-    <div class="panel">
-      <h2>🏬 Departamentet</h2>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
-        ${S.departments.map(d => `<span class="badge b-blue" style="padding:5px 10px">${esc(d)}</span>`).join('')}
-      </div>
-      ${!onlyCoord ? `<div style="display:flex;gap:6px"><input type="text" id="cf-dept" placeholder="Departament i re…" style="flex:1"><button class="btn ghost" onclick="addDept()">Shto</button></div>` : ''}
+    ${onlyCoord ? '<div class="info-note">🔒 Vetëm koordinatori mund të ndryshojë konfigurimin. Mund ta shikoni, por jo ta ruani.</div>' : ''}
+
+    <div class="settings-layout">
+      <section class="panel settings-main">
+        <div class="settings-card-title">
+          <div class="settings-icon">⚙️</div>
+          <div><h2>Profili dhe rregullat</h2><p>Ndryshimet ndikojnë në raporte, fatura dhe PDF.</p></div>
+        </div>
+        ${settingsSyncNote()}
+
+        <div class="settings-section">
+          <h3>Identiteti i kompanisë</h3>
+          <div class="settings-section-note">Këto të dhëna shfaqen në dokumentet dhe raportet e gjeneruara.</div>
+          <div class="f"><label>Emri i kompanisë</label><input type="text" id="cf-name" value="${esc(c.name || '')}" ${onlyCoord ? 'disabled' : ''}></div>
+          <div class="frow">
+            <div class="f"><label>NUI (numri unik)</label><input type="text" id="cf-nui" value="${esc(c.nui || '')}" ${onlyCoord ? 'disabled' : ''}></div>
+            <div class="f"><label>Adresa</label><input type="text" id="cf-addr" value="${esc(c.addr || '')}" ${onlyCoord ? 'disabled' : ''}></div>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <h3>Monedha dhe rregullat financiare</h3>
+          <div class="settings-section-note">Përdoren si parazgjedhje për shfaqjen dhe llogaritjet e reja.</div>
+          <div class="frow">
+            <div class="f"><label>Monedha kryesore</label><select id="cf-currency" ${onlyCoord ? 'disabled' : ''}>
+              <option value="EUR" ${cur() === 'EUR' ? 'selected' : ''}>Euro (€)</option>
+              <option value="ALL" ${cur() === 'ALL' ? 'selected' : ''}>Lekë (L)</option>
+            </select></div>
+            <div class="f"><label>Kursi: 1 € = ? L</label><input type="number" id="cf-rate" value="${rateEL()}" step="0.1" min="0.000001" ${onlyCoord ? 'disabled' : ''}></div>
+          </div>
+          <div class="frow">
+            <div class="f"><label>TVSH (%)</label><input type="number" id="cf-vat" value="${vatRate()}" min="0" max="30" ${onlyCoord ? 'disabled' : ''}></div>
+            <div class="f"><label>Ditë pushimi në vit</label><input type="number" id="cf-leave" value="${leaveDaysTotal()}" min="0" max="60" ${onlyCoord ? 'disabled' : ''}></div>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <h3>Automatizimi</h3>
+          <div class="settings-section-note">Kontrollo nëse sistemi mund të lëshojë dhe ndjekë urdhra automatikisht.</div>
+          <div class="frow">
+            <div class="f"><label>Eprori automatik</label><select id="cf-boss" ${onlyCoord ? 'disabled' : ''}>
+              <option value="1" ${S.settings.supervisor?.enabled !== false ? 'selected' : ''}>Aktiv — lëshon urdhra vetë</option>
+              <option value="0" ${S.settings.supervisor?.enabled === false ? 'selected' : ''}>Joaktiv</option>
+            </select></div>
+            <div class="f"><label>Aplikohet në</label><div class="muted small" style="padding:10px 0">Raporte · fatura · karburant · PDF</div></div>
+          </div>
+        </div>
+
+        <div class="settings-actions">
+          <span class="settings-save-hint">Ruaje pasi të ndryshosh fushat.<br>Ndryshimet sinkronizohen edhe në cloud.</span>
+          <button class="btn primary" onclick="saveSettings()" ${onlyCoord ? 'disabled' : ''}>Ruaj konfigurimin</button>
+        </div>
+      </section>
+
+      <aside class="settings-side">
+        <section class="panel">
+          <h2>🏬 Departamentet <span class="tag">${S.departments.length}</span></h2>
+          <div class="settings-chips">
+            ${S.departments.length ? S.departments.map(d => `<span class="badge b-blue" style="padding:5px 10px">${esc(d)}</span>`).join('') : '<span class="muted small">Nuk ka departamente.</span>'}
+          </div>
+          ${!onlyCoord ? `<div class="settings-inline-form"><input type="text" id="cf-dept" placeholder="Shto departament…"><button class="btn ghost" onclick="addDept()">Shto</button></div>` : ''}
+        </section>
+        <section class="panel">
+          <h2>Veprime të shpejta</h2>
+          <div class="settings-help">Ruaj një kopje të të dhënave ose rikthe një kopje të mëparshme.</div>
+          <div class="settings-action-stack">
+            <button class="btn gray" onclick="exportBackup()">💾 Shkarko kopje rezervë</button>
+            <button class="btn gray" onclick="importBackup()">♻️ Rikthe nga kopja</button>
+          </div>
+        </section>
+      </aside>
     </div>
-  </div>
-  <div class="grid2">
-    <div class="panel">
-      <h2>👥 Punonjësit dhe rolet <span class="tag">${S.users.length}</span></h2>
-      <table class="tbl"><tr><th>Punonjësi</th><th>Roli</th><th>Departamenti</th><th>Pushim i mbetur</th></tr>
-      ${S.users.map(u => { const b = leaveBalance(u.id); return `<tr><td><b>${esc(u.name)}</b>${u.tech ? ' <span class="badge b-purple">Teknik</span>' : ''}</td><td>${esc(roleAL(u.role))}</td><td>${esc(u.dept)}</td><td><b>${b.left}</b> / ${b.total}</td></tr>`; }).join('')}
-      </table>
-    </div>
-    <div class="panel">
-      <h2>📦 Gjendja e artikujve (aromatikisht nga blerjet)</h2>
-      ${stockKeys.length ? `<table class="tbl"><tr><th>Artikulli</th><th>Sasia e regjistruar</th></tr>
-        ${stockKeys.sort().map(k => `<tr><td>${esc(k)}</td><td><b>${S.settings.stock[k]}</b></td></tr>`).join('')}</table>`
-      : '<div class="muted small">S\'ka artikuj ende — çdo blerje e aprovuar shton automatikisht sasitë këtu.</div>'}
+
+    <div class="settings-secondary">
+      <section class="panel">
+        <h2>👥 Punonjësit dhe rolet <span class="tag">${S.users.length}</span></h2>
+        <table class="tbl"><tr><th>Punonjësi</th><th>Roli</th><th>Departamenti</th><th>Pushim i mbetur</th></tr>
+        ${S.users.map(u => { const b = leaveBalance(u.id); return `<tr><td><b>${esc(u.name)}</b>${u.tech ? ' <span class="badge b-purple">Teknik</span>' : ''}</td><td>${esc(roleAL(u.role))}</td><td>${esc(u.dept)}</td><td><b>${b.left}</b> / ${b.total}</td></tr>`; }).join('')}
+        </table>
+      </section>
+      <section class="panel">
+        <h2>📦 Gjendja e artikujve <span class="tag">${stockKeys.length}</span></h2>
+        ${stockKeys.length ? `<table class="tbl"><tr><th>Artikulli</th><th>Sasia e regjistruar</th></tr>
+          ${stockKeys.sort().map(k => `<tr><td>${esc(k)}</td><td><b>${S.settings.stock[k]}</b></td></tr>`).join('')}</table>`
+        : '<div class="muted small">S\'ka artikuj ende — çdo blerje e aprovuar shton automatikisht sasitë këtu.</div>'}
+      </section>
     </div>
   </div>`;
 }
