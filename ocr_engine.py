@@ -73,6 +73,11 @@ def _semantic_penalty(data):
 
 def _money_list(t):
     """Të gjitha vlerat monetare në tekst, të renditura (p.sh. rreshti i totaleve)."""
+    # Datat (27.11.2026 / 27.11) nuk janë shuma. Hiq datën para se
+    # të kërkohen numrat, përndryshe një faqe pa tabelë mund ta kthejë ditën
+    # si total.
+    t = ISO_DATE_RE.sub(' ', t)
+    t = DATE_RE.sub(' ', t)
     # Përmasa si "15.5 X 0.80" nuk janë dy vlera monetare.
     t = re.sub(r'\d+(?:[.,]\d+)?\s*[xX×*]\s*\d+(?:[.,]\d+)?', ' ', t)
     cands = re.findall(
@@ -275,6 +280,268 @@ def _table_number(text):
     if not token:
         return None
     return _num(token)
+
+
+def _currency_token(text, allow_l=False):
+    """Monedhë e lexuar në një qelizë, me mbështetje për ``L`` të izoluar.
+
+    ``L`` nuk pranohet nga kërkimi i përgjithshëm sepse mund të jetë njësia e
+    litrit. Pranohet vetëm nga logjika e faturës kur ndodhet pranë etiketës së
+    monedhës ose një përmbledhjeje financiare.
+    """
+    currency = _currency_in(text)
+    if currency:
+        return currency
+    if allow_l and re.search(r'(?<![A-Za-z])L(?![A-Za-z])', str(text or ''), re.I):
+        return 'ALL'
+    return None
+
+
+def _summary_role(text):
+    """Roli matematikor i një etikete përmbledhëse, jo vetëm fjala ``total``."""
+    key = _fold_key(text)
+    if not key:
+        return None
+    # Kontrollo formatet specifike para ``total`` të përgjithshëm.
+    if any(x in key for x in (
+            'shumatotalenet', 'shumatotalneto', 'nentotali', 'nentotal',
+            'nettotal', 'netto', 'shumatotalpatvsh',
+            'shumatotalepatvsh', 'shumatotalepatvshse',
+            'totalpatvsh', 'totalipatvsh', 'vleftapatvsh', 'vlerapatvsh',
+            'vleftapavtsh', 'vlerapavtsh', 'totalsansvat', 'subtotal',
+            'subtotaal', 'netamount', 'netvalue', 'amountwithoutvat',
+            'amountwithouttax', 'amountexclvat', 'netto')):
+        return 'net'
+    if any(x in key for x in (
+            'shumatotaletvsh', 'shumatotalee', 'shumatotaleetvsh',
+            'totaletvsh', 'totaltvsh', 'vatamount', 'taxamount',
+            'tvshamount', 'vleftaetvsh', 'vleraetvsh', 'vleratvsh',
+            'vleratotaletvsh', 'vleratotaletvshse')):
+        return 'vat'
+    if any(x in key for x in (
+            'shumatotalemetvsh', 'totalmetvsh', 'totalimetvsh',
+            'totalinclvat', 'amountinclvat', 'amountincltax', 'grossamount',
+            'grandtotal', 'totaldue', 'amountdue', 'dueamount', 'payable',
+            'tepaguar', 'tebetalen', 'shumatotalembetur')):
+        return 'gross'
+    if key.startswith('total') or key.startswith('totali') or key.startswith('totaal'):
+        return 'gross'
+    if key in ('shuma', 'shumatotale', 'totalpa', 'totali pa', 'totalsans'):
+        return 'gross'
+    if key in ('totalme', 'totali me'):
+        return 'gross'
+    if key in ('tvsh', 'vat', 'btw', 'tax', 'tva', 'iva', 'gst'):
+        return 'vat'
+    return None
+
+
+def _financial_reconcile(lines):
+    """Nxjerr neton/TVSH-në/gross-in nga etiketat dhe kontrolli aritmetik.
+
+    Parser-i i vjetër merrte numrin e parë pas fjalës ``TVSH`` dhe pastaj
+    mund ta kthente një shumë të rreshtit si TVSH. Këtu ruhen kandidatë të
+    lidhur me etiketën, provohen treshet ``net + vat = gross`` dhe zgjidhet
+    kombinimi më i fortë. Kjo punon edhe kur kolonat janë në rend tjetër.
+    """
+    objs = []
+    for idx, (text, score, box) in enumerate(lines):
+        text = _clean(text)
+        st = _box_stats(box)
+        if not text or not st:
+            continue
+        value = _table_number(text)
+        if value is None:
+            # _table_number është konservativ për disa etiketa me vlerë inline;
+            # këtu lejohet vetëm një shumë e vetme, jo data/ID.
+            vals = _money_list(text)
+            value = vals[-1] if len(vals) == 1 else None
+        objs.append(dict(st, idx=idx, text=text, value=value,
+                         currency=_currency_token(text, allow_l=True)))
+    if not objs:
+        return {}
+    heights = [o['h'] for o in objs if o['h'] > 1]
+    med_h = float(np.median(heights)) if heights else 12.0
+    row_tol = max(1.5 * med_h, 8.0)
+    forward_tol = max(8.0 * med_h, 75.0)
+    labels = [(o, _summary_role(o['text'])) for o in objs]
+    labels = [(o, role) for o, role in labels if role]
+    if not labels:
+        return {}
+
+    # Një titull si ``Total``/``VAT`` në kokën e tabelës nuk është vlerë
+    # përmbledhëse. Nëse rreshti ka disa etiketa të tjera dhe asnjë numër në
+    # të njëjtin rresht, mos e lidh me rreshtin e parë të artikujve vetëm sepse
+    # ai ndodhet më poshtë.
+    def header_like(label):
+        row_words = [o for o in objs
+                     if o['idx'] != label['idx']
+                     and abs(o['cy'] - label['cy']) <= row_tol
+                     and o['value'] is None]
+        return len(row_words) >= 2
+
+    candidates = {'net': [], 'vat': [], 'gross': []}
+    triple_candidates = []
+
+    def close(a, b):
+        return abs(a - b) <= max(0.05, 0.002 * max(abs(a), abs(b), 1.0))
+
+    for label, role in labels:
+        nearby = [o for o in objs if o['value'] is not None
+                  and abs(o['cy'] - label['cy']) <= row_tol]
+        # Në formatet "Totali në LEK" / "Shuma" vlerat mund të jenë në
+        # qelizat vijuese, jo në të njëjtën rresht. Kjo lejohet vetëm kur
+        # etiketa nuk duket si një titull tabele.
+        if not nearby and not header_like(label):
+            nearby = [o for o in objs if o['value'] is not None
+                      and 0 <= o['cy'] - label['cy'] <= forward_tol
+                      and o['x1'] >= label['x0'] - max(40.0, 3.0 * med_h)]
+        if not nearby:
+            continue
+        # Kur ka dy rreshta afër një etikete (artikulli dhe përmbledhja),
+        # përdor grupin numerik më të afërt me etiketën. Kjo shmang që
+        # ``Shuma`` të përziejë sasinë e artikullit me totalet e tij.
+        nearest_delta = min(abs(o['cy'] - label['cy']) for o in nearby)
+        cluster_tol = max(0.85 * med_h, 5.0)
+        nearest = [o for o in nearby
+                   if abs(abs(o['cy'] - label['cy']) - nearest_delta) <= cluster_tol]
+        if nearest:
+            nearby = nearest
+        nearby.sort(key=lambda o: (o['cy'], o['x0']))
+        for value_obj in nearby:
+            value = value_obj['value']
+            # Një etiketë e përmbledhjes duhet të lidhet me një shumë në të
+            # njëjtën monedhë kur të dyja janë të deklaruara.
+            if label['currency'] and value_obj['currency'] \
+                    and label['currency'] != value_obj['currency']:
+                continue
+            same_row = abs(value_obj['cy'] - label['cy']) <= row_tol
+            strength = 5.0 if same_row else 2.5
+            strength -= min(1.5, abs(value_obj['cy'] - label['cy']) / max(med_h, 1.0) * 0.15)
+            if value_obj['currency'] or label['currency']:
+                strength += 1.0
+            candidates[role].append((strength, value, value_obj.get('currency'), label['idx']))
+
+        # Një rresht me 3+ shuma (neto | TVSH | total) është dëshmi më e
+        # fortë se roli i izoluar i kolonës.
+        row_values = [o for o in nearby if o['value'] is not None]
+        if row_values and max(o['cy'] for o in row_values) - min(o['cy'] for o in row_values) <= row_tol:
+            row_values.sort(key=lambda o: o['x0'])
+        if len(row_values) >= 3:
+            for a_i in range(len(row_values) - 2):
+                for b_i in range(a_i + 1, len(row_values) - 1):
+                    for c_i in range(b_i + 1, len(row_values)):
+                        a, b, c = (row_values[a_i]['value'], row_values[b_i]['value'],
+                                   row_values[c_i]['value'])
+                        if a >= 0 and b >= 0 and c >= 0 and close(a + b, c):
+                            # Prefer a plausible tax triplet over accidental
+                            # identities such as ``qty + net = net``. The
+                            # rate is a check, never a hard-coded invoice rule.
+                            triple_score = 12.0
+                            if c > a and c >= b:
+                                triple_score += 1.0
+                            if a > 0:
+                                implied_rate = b / a * 100.0
+                                if 0 <= implied_rate <= 100:
+                                    triple_score += 3.0
+                                if any(abs(implied_rate - rate) <= 1.5
+                                       for rate in (0, 5, 6, 8, 10, 13, 18, 20, 21, 22, 23, 24, 25, 27)):
+                                    triple_score += 2.0
+                            if len({round(a, 6), round(b, 6), round(c, 6)}) == 3:
+                                triple_score += 0.5
+                            triple_candidates.append((
+                                triple_score, a, b, c,
+                                row_values[a_i].get('currency')
+                                or row_values[b_i].get('currency')
+                                or row_values[c_i].get('currency'),
+                            ))
+
+    # Edhe kur rolet janë të sakta, kombinimi aritmetik vendos cili kandidat
+    # është real dhe cili është një përsëritje e tabelës.
+    best = None
+    for net in candidates['net']:
+        for vat in candidates['vat']:
+            for gross in candidates['gross']:
+                if not close(net[1] + vat[1], gross[1]):
+                    continue
+                currencies = [x[2] for x in (net, vat, gross) if x[2]]
+                currency_bonus = 1.5 if currencies and len(set(currencies)) == 1 else 0.0
+                score = net[0] + vat[0] + gross[0] + currency_bonus
+                item = (score, net[1], vat[1], gross[1], currencies[0] if currencies else None)
+                if best is None or item[0] > best[0]:
+                    best = item
+    if triple_candidates:
+        triple = max(triple_candidates, key=lambda x: x[0])
+        if best is None or triple[0] > best[0]:
+            best = triple
+
+    values = {}
+    if best:
+        values.update({'subtotal': round(best[1], 4), 'vat': round(best[2], 4),
+                       'total': round(best[3], 4), 'currency': best[4]})
+    else:
+        for role in ('net', 'vat', 'gross'):
+            if candidates[role]:
+                chosen = max(candidates[role], key=lambda x: x[0])
+                values[{'net': 'subtotal', 'vat': 'vat', 'gross': 'total'}[role]] = round(chosen[1], 4)
+                if chosen[2] and not values.get('currency'):
+                    values['currency'] = chosen[2]
+        net, vat, gross = values.get('subtotal'), values.get('vat'), values.get('total')
+        if gross is None and net is not None and vat is not None:
+            values['total'] = round(net + vat, 4)
+        elif net is None and gross is not None and vat is not None and gross >= vat:
+            values['subtotal'] = round(gross - vat, 4)
+        elif vat is None and gross is not None and net is not None and gross >= net:
+            values['vat'] = round(gross - net, 4)
+    if values.get('subtotal') is not None and values.get('vat') is not None:
+        values['vat_rate'] = round(values['vat'] / values['subtotal'] * 100) if values['subtotal'] else 0
+    if not values:
+        return {}
+    values['financial_confidence'] = round(min(1.0, (best[0] / 18.0) if best else 0.45), 3)
+    return values
+
+
+def _document_currency(lines, financial=None):
+    """Zgjedh monedhën e faturës pa marrë USD/EUR nga IBAN-et e bankës."""
+    objs = []
+    for idx, (text, score, box) in enumerate(lines):
+        text = _clean(text)
+        st = _box_stats(box)
+        if text and st:
+            objs.append(dict(st, idx=idx, text=text,
+                             currency=_currency_token(text, allow_l=True)))
+    if not objs:
+        return None
+    heights = [o['h'] for o in objs if o['h'] > 1]
+    med_h = float(np.median(heights)) if heights else 12.0
+    candidates = []
+    for o in objs:
+        key = _fold_key(o['text'])
+        if not o['currency']:
+            continue
+        is_label = any(x in key for x in ('monedha', 'currency', 'valuta'))
+        is_summary = _summary_role(o['text']) is not None
+        # IBAN/SWIFT/bank rows janë burim monedhe vetëm kur janë të lidhura
+        # me etiketën e faturës, jo nga prania e rastësishme e "USD".
+        if any(x in key for x in ('iban', 'swift', 'banka', 'bank', 'llogari')) and not is_label:
+            continue
+        strength = 2.0 + (8.0 if is_label else 0.0) + (3.0 if is_summary else 0.0)
+        candidates.append((strength, o['currency'], o['cy']))
+    # Monedha e gjetur nga treshe financiare fiton ndaj fjalëve në fund të
+    # dokumentit; ``L`` në rreshtin e etiketes së monedhës bëhet ALL.
+    if financial and financial.get('currency'):
+        candidates.append((10.0, financial['currency'], 0.0))
+    if candidates:
+        return max(candidates, key=lambda x: x[0])[1]
+
+    full = ' '.join(o['text'] for o in objs)
+    low = full.lower()
+    # Faturat tatimore shqiptare pa simbol monedhe zakonisht janë në lekë.
+    # Mos e bëj këtë kur dokumenti deklaron qartë një monedhë të huaj pranë
+    # totalit/etiketës së monedhës.
+    if (re.search(r'\b(?:fatur[eë]|invoice|tvsh|nipt)\b', low, re.I)
+            and not re.search(r'(?:monedh[aë]|currency|total(?:i)?[^\n]{0,30})[^\n]*\b(?:eur|usd|gbp|chf)\b', low, re.I)):
+        return 'ALL'
+    return None
 
 
 def _table_name_ok(text):
@@ -593,7 +860,7 @@ def _table_extract(lines):
     currency_cache = {}
     for o in data:
         number_cache[o['idx']] = _table_number(o['text'])
-        currency_cache[o['idx']] = _currency_in(o['text'])
+        currency_cache[o['idx']] = _currency_token(o['text'], allow_l=True)
 
     # Kur dokumenti shfaq edhe monedhën bazë edhe kundërvlerën (p.sh. EUR dhe
     # LEK), zgjidh monedhën e parë të përmbledhjes si monedhën e faturës dhe
@@ -811,6 +1078,10 @@ def parse(lines):
         'pricePerL': None, 'plate': None, 'invoiceNo': None, 'nuis': None,
         'buyerNuis': None, 'currency': None, 'items': [], 'ocrText': full,
         'table_confidence': 0.0, 'confidence': 0.0, 'lineCount': len(texts),
+        # Gjurmë e lexueshme për UI/audit: nuk mjafton që një fushë të jetë
+        # jo-bosh; ruajmë nëse erdhi nga tabela, rikonsilimi financiar apo
+        # një heuristikë tekstuale.
+        'provenance': {}, 'fieldConfidence': {},
     }
     out['confidence'] = round(sum(s for _, s, _ in texts) / len(texts), 3) if texts else 0.0
 
@@ -831,6 +1102,12 @@ def parse(lines):
                 and tl not in _VENDOR_LABELS):
             return False
         if _VENDOR_BAD.search(tl):
+            return False
+        if tl in {'false', 'true', 'cash', 'eur', 'all', 'lek', 'transportuesi'}:
+            return False
+        if any(term in _fold_key(t) for term in (
+                'llogarietransaksionit', 'pagesa ne llogari', 'payment',
+                'account', 'bank', 'swift', 'iban', 'operatori', 'kodivendit')):
             return False
         # Disa template fiskale shtypin fushën bosh si "(Emer, mbiemer,
         # firme)". Ajo nuk duhet të fitojë ndaj logos/emrit të vërtetë.
@@ -896,6 +1173,135 @@ def parse(lines):
                 return compact
         return None
 
+    def _party_role(text):
+        """Klasifikon një etiketë pale pa u varur nga renditja e rreshtave."""
+        key = _fold_key(text)
+        if not key:
+            return None
+        vendor_terms = ('shites', 'seller', 'supplier', 'vendor', 'furnitor',
+                        'fournisseur', 'lieferant', 'leverancier', 'verkooper')
+        buyer_terms = ('bleres', 'buyer', 'customer', 'client', 'klant', 'afnemer',
+                       'consignee', 'destinatar', 'klient')
+        if any(term in key for term in vendor_terms):
+            return 'vendor'
+        if any(term in key for term in buyer_terms):
+            return 'buyer'
+        return None
+
+    def _entity_ok(text):
+        """Emër pale i mundshëm; përjashton shërbimet/metadata bankare."""
+        if not _vendor_ok(text):
+            return False
+        key = _fold_key(text)
+        if key in {'false', 'true', 'none', 'null', 'cash', 'eur', 'all', 'lek',
+                   'transportuesi', 'bleresi', 'shitesi', 'seller', 'buyer'}:
+            return False
+        if any(term in key for term in (
+                'llogarietransaksionit', 'pagesa', 'payment', 'account', 'bank',
+                'swift', 'iban', 'operatori', 'operator', 'kodivendit',
+                'qrcode', 'fatureelektronike', 'platformaqendrore')):
+            return False
+        if re.fullmatch(r'[A-Z]?\d{4,}', text.strip(), re.I):
+            return False
+        return True
+
+    def _party_from_geometry(role):
+        """Gjen emrin dhe NIPT-in duke lidhur etiketën me qelizën përkatëse.
+
+        Faturat Financa 5.0 shpesh renditen si: ``Emri i shitësit`` (majtas),
+        vlera e shitësit (djathtas), pastaj blerësi, ndërsa ekstraktori PDF i
+        rendit sipas glyph-eve. Koordinata e së njëjtës rresht është sinjali
+        kryesor dhe jo rendi i tekstit.
+        """
+        entries = []
+        for idx, (text, score, box) in enumerate(texts):
+            st = _box_stats(box)
+            if st:
+                entries.append(dict(st, idx=idx, text=text, score=score,
+                                    role=_party_role(text)))
+        labels = [o for o in entries if o['role'] == role]
+        if not labels:
+            return None
+        heights = [o['h'] for o in entries if o['h'] > 1]
+        med_h = float(np.median(heights)) if heights else 12.0
+        # Qeliza në të njëjtin rresht ka zakonisht baseline të përbashkët;
+        # një rresht adrese poshtë nuk duhet të fitojë vetëm nga afërsia.
+        same_tol = max(0.85 * med_h, 8.0)
+        below_tol = max(5.5 * med_h, 65.0)
+        candidates = []
+        generic_labels = [o for o in entries
+                          if _fold_key(o['text']).rstrip(':') in ('emri', 'emritregtar', 'name', 'companyname')]
+        for label in labels:
+            raw = label['text']
+            inline = ''
+            if ':' in raw:
+                inline = raw.split(':', 1)[1].strip(' :,-')
+            if inline and _entity_ok(inline):
+                candidates.append((108.0, inline, label, label))
+            # Vlera në të njëjtin rresht, zakonisht në të djathtë të etiketës.
+            for value in entries:
+                if value['idx'] == label['idx'] or value['role']:
+                    continue
+                if not _entity_ok(value['text']):
+                    continue
+                dy = abs(value['cy'] - label['cy'])
+                horizontal_gap = value['x0'] - label['x1']
+                if (dy <= same_tol and value['x1'] >= label['x0'] - 8.0
+                        and horizontal_gap <= max(220.0, 8.0 * med_h)):
+                    candidates.append((96.0 - min(20.0, abs(horizontal_gap) * 0.03),
+                                       value['text'].strip(' :,-'), label, value))
+            # Formati elektronik ka një bllok "Shitës -> Emri -> vlera".
+            for gl in generic_labels:
+                if not (label['cy'] - same_tol <= gl['cy'] <= label['cy'] + below_tol):
+                    continue
+                for value in entries:
+                    if value['idx'] == gl['idx'] or value['role'] or not _entity_ok(value['text']):
+                        continue
+                    if abs(value['cy'] - gl['cy']) <= same_tol and value['x1'] >= gl['x0'] - 8.0:
+                        candidates.append((86.0 - abs(gl['cy'] - label['cy']) * 0.08,
+                                           value['text'].strip(' :,-'), label, value))
+            # Etiketa më vete me emrin poshtë (fallback gjeometrik).
+            for value in entries:
+                if value['idx'] == label['idx'] or value['role'] or not _entity_ok(value['text']):
+                    continue
+                dy = value['cy'] - label['cy']
+                if (0 < dy <= below_tol
+                        and abs(value['x0'] - label['x0']) <= max(180.0, 10.0 * med_h)):
+                    candidates.append((68.0 - dy * 0.05, value['text'].strip(' :,-'), label, value))
+        if not candidates:
+            return None
+        # Emri ligjor është më i fortë se një fragment adrese/etikete me të
+        # njëjtën distancë.
+        candidates.sort(key=lambda x: (x[0], 1 if _company_name(x[1]) else 0, len(x[1])), reverse=True)
+        best_score, name, label, value = candidates[0]
+        tax = None
+        tax_dist = None
+        for idx, (text, _score, box) in enumerate(texts):
+            tid = _tax_value_at(idx)
+            st = _box_stats(box)
+            if not tid or not st:
+                continue
+            if st['cy'] < label['cy'] - same_tol or st['cy'] - value['cy'] > below_tol * 1.5:
+                continue
+            dist = abs(st['cy'] - value['cy']) + 0.08 * abs(st['cx'] - value['cx'])
+            if tax_dist is None or dist < tax_dist:
+                tax, tax_dist = tid, dist
+        return {'name': name, 'tax': tax, 'score': best_score}
+
+    anchored_vendor = _party_from_geometry('vendor')
+    anchored_buyer = _party_from_geometry('buyer')
+    if anchored_vendor:
+        out['vendor'] = anchored_vendor['name']
+        if anchored_vendor.get('tax'):
+            out['nuis'] = anchored_vendor['tax']
+    if anchored_buyer:
+        out['buyer'] = anchored_buyer['name']
+        if anchored_buyer.get('tax'):
+            buyer_tax = re.sub(r'\s+', '', str(anchored_buyer['tax'])).upper()
+            if re.fullmatch(r'[A-Z]\d{8}I', buyer_tax):
+                buyer_tax = buyer_tax[:-1] + '1'
+            out['buyerNuis'] = buyer_tax
+
     def _buyer_label_match(text):
         return re.match(
             r'^\s*(?:(?:emri\s+i\s*)?bler[eë]si|buyer|customer|client|klant|'
@@ -918,6 +1324,8 @@ def parse(lines):
         if match:
             buyer_anchors.append((i, match.group(1).strip(' :,-')))
     for i, inline in buyer_anchors:
+        if out['buyer']:
+            break
         stop = min(len(texts), i + 20)
         candidates = []
         if inline and _vendor_ok(inline):
@@ -1101,9 +1509,9 @@ def parse(lines):
                 break
         if seller_tax:
             break
-    if seller_tax:
+    if seller_tax and not (anchored_vendor and out.get('nuis')):
         out['nuis'] = seller_tax
-    else:
+    elif not out.get('nuis'):
         m = NUIS_RE.search(full.replace(' ', ''))
         if m:
             out['nuis'] = m.group(1)
@@ -1122,6 +1530,9 @@ def parse(lines):
     def _money_in(t):
         """Kthen numrin monetar në rresht: 52,740.00 / 1.234,56 / 12.50 (jo numra ID)."""
         # Përshkrimi mund të ketë përmasa me pikë dhe presje; ato nuk janë çmime.
+        # Edhe datat nuk duhet të konkurrojnë me totalin (p.sh. 27.11.2026).
+        t = ISO_DATE_RE.sub(' ', t)
+        t = DATE_RE.sub(' ', t)
         t = re.sub(r'\d+(?:[.,]\d+)?\s*[xX×*]\s*\d+(?:[.,]\d+)?', ' ', t)
         cands = re.findall(
             r'\b\d{1,3}(?: \d{3})+[.,]\d{1,2}\b'
@@ -1238,6 +1649,20 @@ def parse(lines):
             except ZeroDivisionError:
                 pass
 
+    # Përmbledhjet e etiketuara fitojnë ndaj numrit të parë që rastisi pas
+    # fjalës TVSH. Për shembull, në faturat elektronike vlera neto, TVSH-ja
+    # dhe gross-i shpesh ndodhen në faqe/rreshta të ndryshëm.
+    financial = _financial_reconcile(lines)
+    if financial:
+        for source, target in (('subtotal', 'subtotal'), ('vat', 'vat'),
+                               ('total', 'total'), ('vat_rate', 'vat_rate')):
+            if financial.get(source) is not None:
+                out[target] = financial[source]
+        out['financial_confidence'] = financial.get('financial_confidence')
+    detected_currency = _document_currency(lines, financial)
+    if detected_currency:
+        out['currency'] = detected_currency
+
     # Ruaj një penalizim para se të pastrohen vlerat e pamundura më poshtë;
     # kështu confidence nuk mbetet optimist vetëm sepse një fushë u bë null.
     semantic_penalty = _semantic_penalty(out)
@@ -1297,12 +1722,88 @@ def parse(lines):
     # Tabela me tituj të zbulueshëm nga koordinatat ka përparësi ndaj heuristikës
     # së vjetër të rreshtave; nëse nuk ka sinjal të fortë, nuk prek asgjë.
     geometry = _table_extract(lines)
+    prefer_geometry = False
     if geometry:
         if geometry.get('items'):
             out['items'] = geometry['items'][:15]
+
+        def _geometry_financially_coherent():
+            """Tabela + aritmetikë fitojnë vetëm kur japin provë të pavarur."""
+            net = geometry.get('subtotal')
+            vat = geometry.get('vat')
+            gross = geometry.get('total')
+            if net is None:
+                return False
+            if vat is None:
+                vat = 0.0
+            if gross is None:
+                gross = float(net) + float(vat)
+            # Një TVSH më e madhe se baza është pothuajse gjithmonë kolonë
+            # e gabuar (p.sh. vlera me TVSH e marrë si TVSH), jo një normë
+            # reale. Mos e lejo të zëvendësojë përmbledhjen e rikonsiluar.
+            if float(net) > 0 and float(vat) > float(net) + max(0.05, 0.01 * float(net)):
+                return False
+            tol = max(0.05, 0.002 * max(abs(float(gross)), 1.0))
+            if abs(float(net) + float(vat) - float(gross)) > tol:
+                return False
+            items = geometry.get('items') or []
+            if not items:
+                # Pa artikuj, një kolonë e përmbledhjes nuk mjafton të
+                # zëvendësojë rikonsilimin financiar që ka më shumë etiketa
+                # dhe vlera të lidhura.
+                return not financial and bool(geometry.get('table_confidence') or 0) >= 0.65
+            line_sum = sum(float(item.get('qty') or 0) * float(item.get('price') or 0)
+                           for item in items
+                           if isinstance(item.get('qty'), (int, float))
+                           and isinstance(item.get('price'), (int, float)))
+            return abs(line_sum - float(net)) <= max(0.05, 0.01 * max(abs(float(net)), 1.0))
+
+        prefer_geometry = _geometry_financially_coherent()
+        if prefer_geometry:
+            # Tabela kaloi lidhjen artikull -> neto dhe rikonsilimin e gross-it;
+            # mos e lër një kandidat financiar të gabuar ta ulë besimin e këtij
+            # verdikti të verifikueshëm.
+            out['financial_confidence'] = round(max(
+                float(out.get('financial_confidence') or 0.0),
+                float(geometry.get('table_confidence') or 0.0)), 3)
         for field in ('subtotal', 'vat', 'total', 'vat_rate', 'currency', 'table_confidence'):
-            if geometry.get(field) is not None:
-                out[field] = geometry[field]
+            if geometry.get(field) is None:
+                continue
+            # Përmbledhja e etiketuar + bilanci matematikor është më e fortë
+            # se një kolonë e inferuar që mund të ketë kapur rreshtin e
+            # artikullit ose kundërvlerën. Kur tabela lidhet me artikujt dhe
+            # kalon vetë kontrollin, ajo korrigjon edhe një treshe të zgjedhur
+            # gabimisht nga kundërvlera e monedhës.
+            if not prefer_geometry and field in ('subtotal', 'vat', 'total', 'vat_rate') \
+                    and financial.get(field) is not None:
+                continue
+            if not prefer_geometry and field == 'currency' and detected_currency:
+                continue
+            out[field] = geometry[field]
+
+        # Kur tabela jep vetëm neton e rreshtave, mos lejo një numër të
+        # rastësishëm nga kolona Sasia/ID të mbetet si total. Bilanci i
+        # artikujve është një kontroll i pavarur, jo thjesht më shumë fusha.
+        if prefer_geometry and geometry.get('subtotal') is not None:
+            geo_net = float(geometry['subtotal'])
+            geo_vat = float(geometry.get('vat') or 0.0)
+            geo_total = float(geometry.get('total') or (geo_net + geo_vat))
+            out['subtotal'] = round(geo_net, 4)
+            out['vat'] = round(geo_vat, 4)
+            out['total'] = round(geo_total, 4)
+            if out['subtotal']:
+                out['vat_rate'] = round(out['vat'] / out['subtotal'] * 100)
+        elif not financial and geometry.get('subtotal') is not None:
+            geo_net = float(geometry['subtotal'])
+            geo_vat = float(geometry.get('vat') or 0.0)
+            geo_total = float(geometry.get('total') or (geo_net + geo_vat))
+            if (out.get('total') is None or out['total'] < geo_net
+                    or abs(out['total'] - geo_total) > max(0.05, 0.01 * max(geo_total, 1.0))):
+                out['subtotal'] = round(geo_net, 4)
+                out['vat'] = round(geo_vat, 4)
+                out['total'] = round(geo_total, 4)
+                if out['subtotal']:
+                    out['vat_rate'] = round(out['vat'] / out['subtotal'] * 100)
 
     # Tabelë fature: emri -> (kod/njesi) -> sasi -> shuma e rreshtit (me TVSH)
     seq = [t for t, _, _ in texts]
@@ -1486,21 +1987,7 @@ def parse(lines):
     out['items'] = uniq[:15]
 
     if not out.get('currency'):
-        # Fallback për formate pa kuti: monedha pranë një totali ka përparësi
-        # ndaj monedhës së kursit të këmbimit ose bankës.
-        for t, _, _ in texts:
-            tl = t.lower()
-            if any(word in tl for word in TOTAL_WORDS + SUBTOTAL_W + VAT_WORDS):
-                currency = _currency_in(t)
-                if currency:
-                    out['currency'] = currency
-                    break
-        if not out.get('currency'):
-            for t, _, _ in texts:
-                currency = _currency_in(t)
-                if currency:
-                    out['currency'] = currency
-                    break
+        out['currency'] = _document_currency(lines, financial)
 
     # Geometry mund t'i zëvendësojë një kandidat të gabuar (p.sh. TOTALI ALL
     # me shumën në monedhën bazë); penalizo vetëm verdiktin përfundimtar kur
@@ -1508,6 +1995,44 @@ def parse(lines):
     final_penalty = _semantic_penalty(out)
     semantic_penalty = final_penalty if geometry else max(semantic_penalty, final_penalty)
     out['confidence'] = round(max(0.0, out['confidence'] - semantic_penalty), 3)
+
+    # Provenance e fushave: një rezultat i plotë por i nxjerrë nga një
+    # heuristikë e dobët nuk duhet të paraqitet si i verifikuar. Tabela dhe
+    # rikonsilimi marrin besim vetëm kur kalojnë kontrollin e tyre të pavarur.
+    numeric_fields = {'subtotal', 'vat', 'vat_rate', 'total'}
+    field_conf = {}
+    provenance = {}
+    for field in ('vendor', 'buyer', 'date', 'invoiceNo', 'nuis', 'buyerNuis',
+                  'currency', 'subtotal', 'vat', 'vat_rate', 'total', 'items'):
+        value = out.get(field)
+        if value is None or value == '' or (field == 'items' and not value):
+            continue
+        source = 'text_heuristic'
+        confidence = min(0.75, float(out.get('confidence') or 0.0))
+        if field == 'vendor' and anchored_vendor:
+            source, confidence = 'party_geometry', 0.95
+        elif field == 'buyer' and anchored_buyer:
+            source, confidence = 'party_geometry', 0.95
+        elif field in numeric_fields:
+            if prefer_geometry and geometry and geometry.get(field) is not None:
+                source = 'table_geometry'
+                confidence = float(geometry.get('table_confidence') or 0.0)
+            elif financial.get(field) is not None:
+                source = 'financial_reconcile'
+                confidence = float(financial.get('financial_confidence') or 0.0)
+        elif field == 'items' and geometry and geometry.get('items'):
+            source = 'table_geometry'
+            confidence = float(geometry.get('table_confidence') or 0.0)
+        elif field == 'currency' and (detected_currency or (geometry and geometry.get('currency'))):
+            source = 'document_currency_context'
+            confidence = min(0.95, max(0.55, float(out.get('confidence') or 0.0)))
+        if field in numeric_fields:
+            confidence *= max(0.0, 1.0 - final_penalty)
+        confidence = round(max(0.0, min(1.0, confidence)), 3)
+        field_conf[field] = confidence
+        provenance[field] = {'source': source, 'confidence': confidence}
+    out['fieldConfidence'] = field_conf
+    out['provenance'] = provenance
 
     return out
 

@@ -4560,8 +4560,12 @@ function renderOcrModal() {
   } else if (d.step === 4) {
     const r = d.data;
     const invoiceCur = r.currency === 'ALL' ? 'ALL' : r.currency === 'EUR' ? 'EUR' : invoiceCurrency();
+    const fieldConfidence = r.fieldConfidence || {};
+    const weakOcr = (r.confidence != null && Number(r.confidence) < 0.8)
+      || (r.financial_confidence != null && Number(r.financial_confidence) < 0.7)
+      || ['vendor','buyer','nuis','buyerNuis','subtotal','vat','total','currency'].some(k => fieldConfidence[k] != null && Number(fieldConfidence[k]) < 0.7);
     body = `${!r.total ? `<div class="lock-note" style="background:#fff8e8;border-color:#ffe0a8;color:#8a5a00">⚠️ Totali nuk u gjet automatikisht — plotësojeni me dorë.</div>` : ''}
-    <div class="info-note">✅ OCR lexoi faturën — <b>saktësi ${Math.round((r.confidence||0)*100)}%</b>${r.seconds ? ' · ' + r.seconds + 's' : ''}. Kontrolloni dhe korrigjoni para ruajtjes.${r.invoiceNo ? '<br>Nr. fature: <b>' + esc(r.invoiceNo) + '</b>' : ''}${r.nuis ? ' · NUIS furnitori: <b>' + esc(r.nuis) + '</b>' : ''}${r.buyerNuis ? ' · NIPT blerësi: <b>' + esc(r.buyerNuis) + '</b>' : ''}</div>
+    <div class="info-note">✅ OCR lexoi faturën — <b>saktësi ${Math.round((r.confidence||0)*100)}%</b>${r.seconds ? ' · ' + r.seconds + 's' : ''}. Kontrolloni dhe korrigjoni para ruajtjes.${r.invoiceNo ? '<br>Nr. fature: <b>' + esc(r.invoiceNo) + '</b>' : ''}${r.nuis ? ' · NUIS furnitori: <b>' + esc(r.nuis) + '</b>' : ''}${r.buyerNuis ? ' · NIPT blerësi: <b>' + esc(r.buyerNuis) + '</b>' : ''}${weakOcr ? '<br><b style="color:#8a5a00">⚠️ Disa fusha janë të pasigurta ose nuk u rikonsiluan matematikisht; verifikojini para ruajtjes.</b>' : ''}</div>
     <div class="frow">
       <div class="f"><label>Furnitori</label><input type="text" id="oc-vendor" value="${esc(r.vendor)}"></div>
       <div class="f"><label>Data</label><input type="date" id="oc-date" value="${r.date}"></div>

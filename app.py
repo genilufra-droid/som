@@ -77,7 +77,9 @@ def _rasterize(img):
     import pypdfium2 as pdfium
     doc = pdfium.PdfDocument(io.BytesIO(img))
     out = []
-    for i in range(min(len(doc), 5)):
+    # Mbaj të njëjtin kufi praktik me ekstraktimin e shtresës së tekstit;
+    # faturat me disa faqe nuk duhen prerë pas faqes së pestë.
+    for i in range(min(len(doc), 8)):
         buf = io.BytesIO()
         doc[i].render(scale=2.0).to_pil().save(buf, format='PNG')
         out.append(buf.getvalue())
@@ -117,10 +119,30 @@ def _preprocess_page(page_img):
         if bgr is None or bgr.size == 0:
             return None
         gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-        # CLAHE rrit kontrastin lokal të skanimeve të zbehta pa ndryshuar
-        # gjeometrinë e tabelës. Deskew/perspektiva do të aktivizohen vetëm
-        # pasi të kemi raste të mjaftueshme të fotografive me kënd.
+        # CLAHE rrit kontrastin lokal të skanimeve të zbehta.
         enhanced = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
+
+        # Deskew konservativ për foto të anuar: përdor vetëm kënde të vogla
+        # dhe ruan dimensionet, që koordinatat e OCR-it të mbeten në të njëjtin
+        # plan. Dokumentet pa sinjal të qartë nuk rrotullohen.
+        try:
+            ink = cv2.threshold(enhanced, 0, 255,
+                                cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)[1]
+            coords = np.column_stack(np.where(ink > 0))
+            if len(coords) > 80:
+                angle = cv2.minAreaRect(coords)[-1]
+                angle = -(90.0 + angle) if angle < -45.0 else -angle
+                if 0.7 <= abs(angle) <= 12.0:
+                    h, w = enhanced.shape[:2]
+                    matrix = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), angle, 1.0)
+                    enhanced = cv2.warpAffine(
+                        enhanced, matrix, (w, h),
+                        flags=cv2.INTER_CUBIC,
+                        borderMode=cv2.BORDER_CONSTANT,
+                        borderValue=255,
+                    )
+        except Exception:
+            pass
 
         ok, encoded = cv2.imencode('.png', enhanced)
         return encoded.tobytes() if ok else None
@@ -185,22 +207,101 @@ def _merge_page_results(results):
             if key not in seen:
                 seen.add(key)
                 out['items'].append(item)
-    # Fushat e dokumentit kërkohen në të gjitha faqet; totali i faqes së fundit
-    # ka përparësi kur dokumenti është i ndarë në faqe.
+    # Fushat e dokumentit merren nga faqja me provën më të mirë, jo nga
+    # faqja që rastësisht ka më shumë tekst bankar.
+    def identity_evidence(result, field, index):
+        evidence = 0.0
+        source = ((result.get('provenance') or {}).get(field) or {}).get('source')
+        confidence = (result.get('fieldConfidence') or {}).get(field)
+        if confidence is not None:
+            evidence += float(confidence) * 4.0
+        if source == 'party_geometry':
+            evidence += 4.0
+        if field == 'vendor' and result.get('nuis'):
+            evidence += 2.0
+        if field == 'buyer' and result.get('buyerNuis'):
+            evidence += 2.0
+        if field == 'currency' and result.get('total') is not None:
+            evidence += 1.0
+        return evidence - index * 0.001
+
     for field in ('vendor', 'buyer', 'date', 'invoiceNo', 'nuis', 'buyerNuis', 'plate', 'currency'):
-        for result in results:
-            if result.get(field):
-                out[field] = result[field]
-                break
+        candidates = [(identity_evidence(result, field, index), result)
+                      for index, result in enumerate(results) if result.get(field)]
+        if candidates:
+            out[field] = max(candidates, key=lambda item: item[0])[1][field]
+
+    def numeric_evidence(result):
+        """Peshë për një faqe, jo numër fushash të mbushura.
+
+        Një faqe bankare mund të ketë shumë numra dhe madje zero të vlefshme;
+        ajo nuk duhet të fitojë mbi faqen e faturës. Bilanci i shumave dhe
+        lidhja me rreshtat e artikujve janë prova të pavarura.
+        """
+        total, subtotal, vat = (result.get(k) for k in ('total', 'subtotal', 'vat'))
+        score = 0.0
+        if result.get('financial_confidence') is not None:
+            score += 7.0 * float(result.get('financial_confidence') or 0)
+        if result.get('table_confidence') is not None:
+            score += 2.5 * float(result.get('table_confidence') or 0)
+        if total is not None and subtotal is not None and vat is not None:
+            if abs(float(total) - float(subtotal) - float(vat)) <= max(0.05, 0.002 * max(abs(float(total)), 1.0)):
+                score += 5.0
+            else:
+                score -= 5.0
+        items = result.get('items') or []
+        if items and subtotal is not None:
+            line_sum = 0.0
+            usable = 0
+            for item in items:
+                qty, price = item.get('qty'), item.get('price')
+                if isinstance(qty, (int, float)) and isinstance(price, (int, float)):
+                    line_sum += float(qty) * float(price)
+                    usable += 1
+            if usable:
+                if abs(line_sum - float(subtotal)) <= max(0.05, 0.002 * max(abs(float(subtotal)), 1.0)):
+                    score += 4.0
+                else:
+                    score -= 4.0
+        if total is not None and float(total) > 0:
+            score += 0.25
+        return score
+
+    scored = [(numeric_evidence(result), index, result) for index, result in enumerate(results)]
+    scored.sort(key=lambda x: (x[0], -x[1]), reverse=True)
+    numeric_result = scored[0][2] if scored else {}
+    # Mos i përziej subtotalin/TVSH-në/totalin nga faqe të ndryshme. Një
+    # treshe duhet të vijë nga e njëjta faqe dhe të kalojë rikonsilimin.
+    for field in ('total', 'subtotal', 'vat', 'vat_rate', 'liter', 'pricePerL'):
+        if numeric_result.get(field) is not None:
+            out[field] = numeric_result[field]
+    if numeric_result.get('currency'):
+        out['currency'] = numeric_result['currency']
     for result in results:
         if result.get('table_confidence') is not None:
             out['table_confidence'] = max(float(out.get('table_confidence') or 0),
                                           float(result['table_confidence']))
+    if numeric_result.get('financial_confidence') is not None:
+        out['financial_confidence'] = numeric_result['financial_confidence']
+
+    # Mbaj gjurmën e fushës që u zgjodh; provenance i faqes numerike nuk
+    # duhet të zëvendësohet nga metadata e një faqeje tjetër.
+    merged_provenance = {}
+    merged_field_confidence = {}
+    for result in results:
+        for field, evidence in (result.get('provenance') or {}).items():
+            merged_provenance.setdefault(field, evidence)
+        for field, value in (result.get('fieldConfidence') or {}).items():
+            merged_field_confidence.setdefault(field, value)
     for field in ('total', 'subtotal', 'vat', 'vat_rate', 'liter', 'pricePerL'):
-        for result in reversed(results):
-            if result.get(field) is not None:
-                out[field] = result[field]
-                break
+        if field in (numeric_result.get('provenance') or {}):
+            merged_provenance[field] = numeric_result['provenance'][field]
+        if field in (numeric_result.get('fieldConfidence') or {}):
+            merged_field_confidence[field] = numeric_result['fieldConfidence'][field]
+    if merged_provenance:
+        out['provenance'] = merged_provenance
+    if merged_field_confidence:
+        out['fieldConfidence'] = merged_field_confidence
     out['ocrText'] = '\n'.join(str(r.get('ocrText') or '') for r in results if r.get('ocrText'))
     out['lineCount'] = sum(int(r.get('lineCount') or 0) for r in results)
     confidences = [float(r['confidence']) for r in results if r.get('confidence') is not None]
@@ -209,25 +310,25 @@ def _merge_page_results(results):
     return out
 
 
-def _pdf_text_lines(img):
-    """PDF me tekst të brendshëm → qeliza me koordinata reale.
+def _pdf_text_pages(img):
+    """Nxjerr faqet e një PDF-je me tekst si qeliza me koordinata reale.
 
-    Mos e kthe PDF-në në rreshta pa kuti: kështu humbet marrëdhënia mes
-    titullit dhe kolonës, sidomos kur fatura ka dy monedha ose disa tabela.
-    PDFium i njeh drejtkëndëshat e tekstit; i përdorim si qeliza OCR dhe
-    normalizojmë boshtin Y në drejtimin sipër-poshtë që përdor RapidOCR.
+    Faqet kthehen veçmas. Kjo është e rëndësishme: koordinatat e PDFium nisin
+    nga zero në çdo faqe dhe bashkimi i tyre në një plan të vetëm bënte që
+    adresat/bankat e faqes së dytë të lidheshin gabimisht me tabelën e faqes së
+    parë.
     """
     import io
     import pypdfium2 as pdfium
 
     doc = pdfium.PdfDocument(io.BytesIO(img))
-    out = []
-    total_chars = 0
-    for page_index in range(min(len(doc), 5)):
+    pages = []
+    for page_index in range(min(len(doc), 8)):
         page = doc[page_index]
         textpage = page.get_textpage()
         rect_count = textpage.count_rects()
         _page_w, page_h = page.get_size()
+        out = []
         for rect_index in range(rect_count):
             left, bottom, right, top = textpage.get_rect(rect_index)
             text = textpage.get_text_bounded(left, bottom, right, top)
@@ -239,10 +340,23 @@ def _pdf_text_lines(img):
             y0, y1 = page_h - top, page_h - bottom
             box = [[left, y0], [right, y0], [right, y1], [left, y1]]
             out.append((text, 1.0, box))
-            total_chars += len(text)
-    if total_chars < 150 or not out:
+        if out:
+            pages.append(out)
+    return pages
+
+
+def _pdf_text_lines(img):
+    """PDF me tekst të brendshëm → listë e sheshtë me qeliza reale.
+
+    Ky helper ruhet për përdoruesit/testet ekzistuese. Për interpretim përdorni
+    faqet nga ``_pdf_text_pages`` që tabela të mos përzihet ndërmjet faqeve.
+    """
+    pages = _pdf_text_pages(img)
+    if not pages:
         return None
-    return out
+    out = [line for page in pages for line in page]
+    total_chars = sum(len(str(t or '')) for t, _, _ in out)
+    return out if total_chars >= 150 else None
 
 
 def _score(d):
@@ -258,7 +372,32 @@ def _score(d):
     if (t is not None and s is not None and v is not None
             and abs(t - s - v) < 0.05):
         n += 2
-    return n
+    # Fushat e mbushura nga faqet bankare shpesh japin një treshe
+    # aritmetikisht të vlefshme, por jo shumën e artikujve. Mos e shpërble
+    # atë si rezultat më të mirë vetëm sepse ka më shumë fusha.
+    items = d.get('items') or []
+    if items and s is not None:
+        line_sum = 0.0
+        usable = 0
+        for item in items:
+            qty, price = item.get('qty'), item.get('price')
+            if isinstance(qty, (int, float)) and isinstance(price, (int, float)):
+                line_sum += float(qty) * float(price)
+                usable += 1
+        if usable and abs(line_sum - float(s)) > max(0.05, 0.01 * max(abs(float(s)), 1.0)):
+            n -= 3
+    if d.get('vat_rate') is not None and not 0 <= float(d['vat_rate']) <= 100:
+        n -= 2
+    if d.get('financial_confidence') is not None:
+        n += round(2.0 * float(d.get('financial_confidence') or 0))
+    if d.get('confidence') is not None and float(d.get('confidence') or 0) < 0.75:
+        n -= 2
+    field_conf = d.get('fieldConfidence') or {}
+    numeric_conf = [float(field_conf[f]) for f in ('subtotal', 'vat', 'total')
+                    if field_conf.get(f) is not None]
+    if numeric_conf and sum(numeric_conf) / len(numeric_conf) < 0.70:
+        n -= 2
+    return max(0, n)
 
 
 # --- Kuptim inteligjent i faturave (Gemini) --------------------------------
@@ -589,14 +728,32 @@ def ocr():
         data = _merge_page_results(page_results)
         ai_text, ai_imgs = None, None
         from_text = False
-        # PDF me tekst të brendshëm: provo edhe atë dhe zgjidh leximin më të saktin
+        # PDF me tekst të brendshëm: interpreto çdo faqe veçmas. Nëse
+        # bashkohen koordinatat e faqeve, tabelat dhe bankat e faqes tjetër
+        # duken si pjesë e së njëjtës faturë.
         if img.startswith(b'%PDF'):
-            tlines = _pdf_text_lines(img)
-            if tlines:
-                d2 = parse_receipt(tlines)
-                if _score(d2) >= _score(data):   # teksti i PDF-it është i saktë: barazim → ai fiton
+            tpages = _pdf_text_pages(img)
+            tlines = [line for page in tpages for line in page]
+            if tlines and sum(len(t) for t, _, _ in tlines) >= 150:
+                text_results = [parse_receipt(page) for page in tpages]
+                d2 = _merge_page_results(text_results)
+                # Teksti vektorial ruan kolonat dhe rolet pa gabimin e OCR-it
+                # raster. Mos e humb vetëm sepse OCR-i gjeti më shumë fusha;
+                # krahaso strukturën/matematikën dhe përdor rasterin vetëm kur
+                # shtresa e tekstit nuk jep asnjë sinjal të dobishëm.
+                text_has_structure = bool(
+                    d2.get('total') is not None
+                    and (d2.get('items') or d2.get('vendor') or d2.get('invoiceNo'))
+                )
+                if text_has_structure or _score(d2) >= _score(data):
                     data, from_text = d2, True
-                ai_text = '\n'.join(t for t, _, _ in tlines)
+                ai_text = '\n\n'.join(
+                    '--- PAGE %d ---\n%s' % (i + 1, '\n'.join(t for t, _, _ in page))
+                    for i, page in enumerate(tpages)
+                )
+                # Kur zbulimi i faqeve vektoriale ka boshllëqe, imazhi i jep
+                # modelit pamjen e layout-it për një adjudikim më të sigurt.
+                ai_imgs = page_imgs
             else:
                 ai_imgs = page_imgs
         else:
