@@ -3261,7 +3261,7 @@ ${merges.length ? `<mergeCells>${merges.map(m => `<mergeCell ref="${m}"/>`).join
 window.SOM_CONFIG = {
   url: 'https://hxqojwvegkdrhhvpyhlc.supabase.co',
   key: 'sb_publishable_tx6FiX6D0dD9I7HcV4A1bw_efAMJZz4',
-  apiBase: 'https://som-ocr.vercel.app'
+  apiBase: ''
 };
 </script>
 <!-- links.js (i integruar) -->
@@ -3987,6 +3987,7 @@ function renderView() {
                reports: () => (window.renderReports ? window.renderReports() : '<div class="empty">Raportet po ngarkohen…</div>') }[currentView];
   $('#view').innerHTML = fn ? fn() : '<div class="empty">Nuk u gjet</div>';
   if (currentView === 'workorders') startWoTicker();
+  if (typeof window.somHydrateStorage === 'function') setTimeout(() => window.somHydrateStorage(), 0);
   syncPrintHead();
   const gs = $('#gsearch');
   if (gs && !gs.value) closeGlobalSearch();
@@ -4330,6 +4331,7 @@ function openModal(title, body, footer, wide) {
   $('#modal-root').innerHTML = `<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal ${wide ? 'wide' : ''}">
     <div class="modal-h"><h3>${title}</h3><span class="x" onclick="closeModal()">✕</span></div>
     <div class="modal-b">${body}</div>${footer ? `<div class="modal-f">${footer}</div>` : ''}</div></div>`;
+  if (typeof window.somHydrateStorage === 'function') setTimeout(() => window.somHydrateStorage(), 0);
 }
 function closeModal() { $('#modal-root').innerHTML = ''; }
 function fileToDataURL(file, cb) {
@@ -4578,16 +4580,74 @@ async function callRealOcr(file, kind) {
   if (!json.ok) throw new Error(json.error || 'OCR dështoi');
   return json;
 }
+function storageRefParts(ref) {
+  const value = String(ref || '');
+  if (!value.startsWith('som://')) return null;
+  const bits = value.slice(6).split('/');
+  const bucket = bits.shift();
+  const name = bits.join('/');
+  return bucket && name ? { bucket, name } : null;
+}
+async function signedStorageUrl(ref) {
+  const parts = storageRefParts(ref);
+  if (!parts) return ref;
+  const CFG = window.SOM_CONFIG;
+  let s = null; try { s = JSON.parse(localStorage.getItem('som.session.v1') || 'null'); } catch (e) {}
+  if (!CFG || !CFG.url || !s || !s.access_token) throw new Error('Sesioni i storage mungon');
+  const res = await fetch(CFG.url + '/storage/v1/object/sign/' + encodeURIComponent(parts.bucket) + '/' + parts.name.split('/').map(encodeURIComponent).join('/'), {
+    method: 'POST',
+    headers: { apikey: CFG.key, Authorization: 'Bearer ' + s.access_token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expiresIn: 3600 })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.message || data.error || ('storage ' + res.status));
+  const signed = data.signedURL || data.signedUrl || data.url;
+  if (!signed) throw new Error('Storage nuk ktheu URL të nënshkruar');
+  return /^https?:\/\//i.test(signed) ? signed : CFG.url + signed;
+}
+function storageThumb(ref, action, className, style) {
+  if (!ref) return '<div class="fileicon" style="width:52px;height:52px">📎</div>';
+  const value = String(ref);
+  const act = action || '';
+  if (storageRefParts(value)) {
+    return `<div class="fileicon som-storage-pending ${className || ''}" data-som-storage-ref="${esc(value)}" data-som-storage-action="${esc(act)}" style="${style || ''}cursor:pointer">📎</div>`;
+  }
+  return /\.pdf(\?|#|$)/i.test(value)
+    ? `<div class="fileicon ${className || ''}" style="${style || ''}cursor:pointer" ${act ? `onclick="${esc(act)}"` : ''}>📄</div>`
+    : `<img class="thumb ${className || ''}" src="${esc(value)}" ${act ? `onclick="${esc(act)}"` : ''} style="${style || ''}" onerror="this.style.display='none'">`;
+}
+async function hydrateStorageNodes(root) {
+  const host = root || document;
+  const nodes = Array.from(host.querySelectorAll('[data-som-storage-ref]'));
+  for (const node of nodes) {
+    try {
+      const ref = node.getAttribute('data-som-storage-ref');
+      const url = await signedStorageUrl(ref);
+      const action = node.getAttribute('data-som-storage-action') || '';
+      const pdf = /\.pdf(\?|#|$)/i.test(ref || '');
+      node.outerHTML = pdf
+        ? `<div class="fileicon" style="width:52px;height:52px;cursor:pointer" ${action ? `onclick="${esc(action)}"` : ''}><a href="${esc(url)}" target="_blank" rel="noopener" style="text-decoration:none">📄</a></div>`
+        : `<img class="thumb" src="${esc(url)}" ${action ? `onclick="${esc(action)}"` : ''} onerror="this.style.display='none'">`;
+    } catch (e) {
+      node.textContent = '📎';
+      node.title = 'Skedari nuk u hap';
+    }
+  }
+}
+window.somHydrateStorage = function () { return hydrateStorageNodes(document); };
 async function shkargoKupon(file) {
-  /* Ngarkon skedarin origjinal (foto ose PDF) te Supabase Storage → kthen URL publik. */
+  /* Objekti është privat: tenant/user/path, jo URL publike. */
   const CFG = window.SOM_CONFIG;
   if (!CFG || !CFG.url || !file) return null;
   let s = null; try { s = JSON.parse(localStorage.getItem('som.session.v1') || 'null'); } catch (e) {}
-  if (!s || !s.access_token) return null; /* pa sesion → skedari nuk ngarkohet */
+  if (!s || !s.access_token) return null;
+  const tenantId = S && S._tenantContext && S._tenantContext.tenant && S._tenantContext.tenant.id;
+  if (!tenantId || !s.user || !s.user.id) throw new Error('Konteksti i kompanisë mungon');
   const ext = ((file.name || '').match(/\.[A-Za-z0-9]{1,5}$/) || ['.jpg'])[0].toLowerCase();
   const emri = new Date().toISOString().slice(0, 10) + '-' +
     (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2, 12)) + ext;
-  const path = 'kupona/' + emri;
+  const objectName = tenantId + '/' + s.user.id + '/' + emri;
+  const path = 'kupona/' + objectName;
   const res = await fetch(CFG.url + '/storage/v1/object/' + path, {
     method: 'POST',
     headers: { apikey: CFG.key, Authorization: 'Bearer ' + s.access_token,
@@ -4595,24 +4655,29 @@ async function shkargoKupon(file) {
     body: file
   });
   if (!res.ok) throw new Error('ngarkimi ' + res.status);
-  return CFG.url + '/storage/v1/object/public/' + path;
+  return 'som://kupona/' + objectName;
 }
 function kuponGabim(el) { if (el) el.innerHTML = '<div style="text-align:center;padding:18px;color:var(--muted)">📎 Skedari origjinal nuk u gjet.</div>'; }
 function kuponHTML(url, paper) {
   if (!url) return paper;
-  if (/\.pdf(\?|#|$)/i.test(url)) {
-    return `<div style="text-align:center;padding:22px 12px;border:1px dashed var(--line);border-radius:10px;background:#f7f9fc"><div style="font-size:34px">📄</div><div style="margin-top:6px"><a href="${esc(url)}" target="_blank" rel="noopener" style="font-weight:700">Hap faturën PDF</a></div></div>`;
+  const ref = String(url);
+  if (storageRefParts(ref)) {
+    return `<div data-som-storage-ref="${esc(ref)}" style="text-align:center;padding:22px 12px;border:1px dashed var(--line);border-radius:10px;background:#f7f9fc">📎 Po hapet skedari privat…</div>`;
   }
-  return `<div><img src="${esc(url)}" style="width:100%;border-radius:10px;border:1px solid var(--line)" onerror="kuponGabim(this.parentNode)"></div>`;
+  if (/\.pdf(\?|#|$)/i.test(ref)) {
+    return `<div style="text-align:center;padding:22px 12px;border:1px dashed var(--line);border-radius:10px;background:#f7f9fc"><div style="font-size:34px">📄</div><div style="margin-top:6px"><a href="${esc(ref)}" target="_blank" rel="noopener" style="font-weight:700">Hap faturën PDF</a></div></div>`;
+  }
+  return `<div><img src="${esc(ref)}" style="width:100%;border-radius:10px;border:1px solid var(--line)" onerror="kuponGabim(this.parentNode)"></div>`;
 }
 async function shkarkoUrl(url, emri) {
   try {
-    const r = await fetch(url); const b = await r.blob();
+    const actual = await signedStorageUrl(url);
+    const r = await fetch(actual); const b = await r.blob();
     const u = URL.createObjectURL(b);
     const a = document.createElement('a'); a.href = u; a.download = emri; a.click();
     setTimeout(() => URL.revokeObjectURL(u), 4000);
     toast('Shkarkimi filloi');
-  } catch (e) { window.open(url, '_blank'); }
+  } catch (e) { const actual = await signedStorageUrl(url).catch(() => url); window.open(actual, '_blank'); }
 }
 function shkarkoKuponP(id) {
   const p = S.purchases.find(x => x.id === id);
@@ -4639,7 +4704,7 @@ function renderPurchases() {
     if (purchaseSearch) { const q = purchaseSearch.toLowerCase(); list = list.filter(p => (p.vendor + ' ' + p.items.map(i => i.name).join(' ')).toLowerCase().includes(q)); }
     body = `<div class="filterbar"><input type="text" id="purchase-search" placeholder="🔍 Kërko sipas artikullit ose furnitorit… (p.sh. 'doreza' ose 'Gama')" value="${esc(purchaseSearch)}" oninput="purchaseSearch=this.value;renderView()"></div>
     <div class="panel" style="padding:6px 14px">${list.length ? `<table class="tbl"><tr><th>Kuponi</th><th>Furnitori</th><th>Data</th><th>Artikujt</th><th>Totali</th><th>Blerë nga</th><th></th></tr>
-    ${list.map(p => `<tr><td>${p.receiptUrl ? (/\.pdf(\?|#|$)/i.test(p.receiptUrl) ? `<div class="fileicon" style="width:52px;height:52px;cursor:pointer" onclick="viewReceipt('${p.id}')">📄</div>` : `<img class="thumb" src="${p.receiptUrl}" onclick="viewReceipt('${p.id}')" onerror="this.style.display='none'">`) : `<div class="fileicon" style="width:52px;height:52px">${icon('receipt', 22)}</div>`}</td>
+    ${list.map(p => `<tr><td>${p.receiptUrl ? storageThumb(p.receiptUrl, `viewReceipt('${p.id}')`, '', 'width:52px;height:52px;') : `<div class="fileicon" style="width:52px;height:52px">${icon('receipt', 22)}</div>`}</td>
       <td>${docLink('purchase', p.id, p.vendor)}</td><td>${fmtDate(p.date)}</td>
       <td class="small">${p.items.map(i => esc(i.name) + ' ×' + i.qty).join('<br>')}</td>
       <td><b>${money(p.total)}</b></td><td>${esc(uname(p.by))}</td>
@@ -4860,7 +4925,7 @@ function renderFuel() {
     <div class="panel" style="padding:6px 14px">
       ${list.length ? `<table class="tbl"><tr><th>Kuponi</th><th>Automjeti</th><th>Data</th><th>Pika</th><th>Litrat</th><th>Vlera</th><th>Kilometrazhi</th><th></th></tr>
       ${list.map(f => { const v = S.vehicles.find(x => x.id === f.vehicleId); return `<tr>
-        <td>${f.receiptUrl ? (/\.pdf(\?|#|$)/i.test(f.receiptUrl) ? `<div class="fileicon" style="width:52px;height:52px;cursor:pointer" onclick="openFuelReceipt('${f.id}')">📄</div>` : `<img class="thumb" src="${f.receiptUrl}" onclick="openFuelReceipt('${f.id}')" onerror="this.style.display='none'">`) : `<div class="fileicon" style="width:52px;height:52px;cursor:pointer" onclick="openFuelReceipt('${f.id}')">${icon('receipt', 22)}</div>`}</td>
+        <td>${f.receiptUrl ? storageThumb(f.receiptUrl, "openFuelReceipt('" + f.id + "')", '', 'width:52px;height:52px;') : `<div class="fileicon" style="width:52px;height:52px;cursor:pointer" onclick="openFuelReceipt('${f.id}')">${icon('receipt', 22)}</div>`}</td>
         <td>${docLink('fuel', f.id, (v?.plate || '?') + ' · ' + (v?.model || ''))}</td>
         <td>${fmtDate(f.date)}</td><td>${esc(f.station || '—')}</td><td>${f.liters} L</td><td><b>${money(f.amount)}</b></td>
         <td>${f.odometer ? f.odometer.toLocaleString('en-GB') : '—'}</td>
@@ -4870,7 +4935,7 @@ function renderFuel() {
   } else if (fuelTab === 'review') {
     body = `<div class="panel"><h2>Radha e verifikimit <span class="tag">${pending.length} në pritje</span></h2>
     ${pending.length ? pending.map(f => { const v = S.vehicles.find(x => x.id === f.vehicleId); return `<div class="alert">
-      ${f.receiptUrl ? (/\.pdf(\?|#|$)/i.test(f.receiptUrl) ? `<div class="fileicon" style="width:46px;height:46px;cursor:pointer" onclick="openFuelReceipt('${f.id}')">📄</div>` : `<img class="thumb" style="width:46px;height:46px;cursor:pointer" src="${f.receiptUrl}" onclick="openFuelReceipt('${f.id}')" onerror="this.style.display='none'">`) : `<div class="fileicon" style="width:46px;height:46px;cursor:pointer" onclick="openFuelReceipt('${f.id}')">${icon('receipt', 20)}</div>`}
+      ${f.receiptUrl ? storageThumb(f.receiptUrl, "openFuelReceipt('" + f.id + "')", '', 'width:46px;height:46px;') : `<div class="fileicon" style="width:46px;height:46px;cursor:pointer" onclick="openFuelReceipt('${f.id}')">${icon('receipt', 20)}</div>`}
       <div class="txt"><b>${esc(v?.plate || '?')}</b> — ${f.liters} L · ${money(f.amount)} · ${fmtDate(f.date)}<br><span class="muted small">${esc(f.station || '')} · nga ${esc(uname(f.driverId))}</span></div>
       <button class="btn gray sm" onclick="openFuelReceipt('${f.id}')">Hap</button>
       ${canApprove() ? `<button class="btn green sm" onclick="approveFuel('${f.id}')">Aprovo</button> <button class="btn danger sm" onclick="rejectFuel('${f.id}')">Refuzo</button>` : '<span class="badge b-amber">Në pritje të koordinatorit</span>'}
@@ -5548,6 +5613,82 @@ function retrySettingsSync() {
     toast('✅ Konfigurimi u sinkronizua në cloud');
   });
 }
+let somInviteResult = '';
+function somSubscriptionAL(status) {
+  return { trialing: 'Provë aktive', active: 'Aktiv', past_due: 'Pagesa në vonesë', paused: 'Pezulluar', cancelled: 'Anuluar' }[status] || status || '—';
+}
+function somMoneyCents(cents) {
+  const value = Number(cents || 0) / 100;
+  return value ? new Intl.NumberFormat('sq-AL', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 }).format(value) + '/muaj' : 'Pa pagesë';
+}
+function somLimit(value, unit) { return value == null ? 'Pa kufi' : Number(value).toLocaleString('sq-AL') + ' ' + unit; }
+function somUsageBar(value, max, color) {
+  const pct = max == null ? Math.min(100, Number(value || 0) ? 8 : 0) : Math.min(100, Math.round(Number(value || 0) / Math.max(1, Number(max)) * 100));
+  return `<div style="height:7px;border-radius:20px;background:#e5e7eb;overflow:hidden;margin-top:5px"><i style="display:block;width:${pct}%;height:100%;background:${color || '#2563eb'};border-radius:20px"></i></div>`;
+}
+function startSomBilling(planCode) {
+  if (!window.SOMLink || !window.SOMLink.billing) return toast('Billing cloud nuk është aktiv');
+  toast('⏳ Po përgatitet checkout-i…');
+  window.SOMLink.billing('checkout', planCode).then(r => {
+    if (r && r.url) location.href = r.url;
+    else toast('⚠️ Checkout-i nuk ktheu URL');
+  }).catch(e => toast('⚠️ ' + esc(e.message || 'Checkout-i dështoi')));
+}
+function openSomBillingPortal() {
+  if (!window.SOMLink || !window.SOMLink.billing) return;
+  window.SOMLink.billing('portal').then(r => { if (r && r.url) location.href = r.url; }).catch(e => toast('⚠️ ' + esc(e.message || 'Portali i pagesës dështoi')));
+}
+async function inviteSomMember() {
+  const email = ($('#som-invite-email') || {}).value ? $('#som-invite-email').value.trim() : '';
+  const role = ($('#som-invite-role') || {}).value || 'employee';
+  const dept = ($('#som-invite-dept') || {}).value ? $('#som-invite-dept').value.trim() : '';
+  if (!email) return toast('Plotëso emailin e anëtarit');
+  try {
+    const r = await window.SOMLink.krijoFtesen(email, role, dept);
+    const link = location.origin + location.pathname + '?invite=' + encodeURIComponent(r.token || '');
+    somInviteResult = link;
+    try { await navigator.clipboard.writeText(link); } catch (e) {}
+    refresh();
+    toast('✅ Ftesa u krijua — lidhja u kopjua. Dërgoja këtë lidhje personit.');
+  } catch (e) { toast('⚠️ ' + esc(e.message || 'Ftesa dështoi')); }
+}
+async function updateSomMember(userId, role, status) {
+  try {
+    await window.SOMLink.ndryshoAnetar(userId, role, status, null);
+    const d = await window.SOMLink.terhiqGjithcka();
+    const p = (d.users || []).find(x => x.id === currentUserId) || { id: currentUserId, full_name: me().name, role: me().role, dept: me().dept };
+    if (typeof window.SOMNis === 'function') window.SOMNis(d, p);
+    else refresh();
+    toast('✅ Anëtari u përditësua');
+  } catch (e) { toast('⚠️ ' + esc(e.message || 'Ndryshimi dështoi')); }
+}
+function renderTenantAdmin() {
+  const ctx = S._tenantContext || {};
+  const tenant = ctx.tenant;
+  const sub = ctx.subscription || {};
+  const plan = ctx.plan || {};
+  const usage = ctx.usage || {};
+  const plans = (S._plans || []).filter(p => p.active !== false);
+  if (!tenant) return '';
+  const admin = isCoord();
+  const userMax = plan.max_users;
+  const storageMax = plan.max_storage_mb;
+  const period = sub.status === 'trialing' && sub.trial_ends_at ? 'deri më ' + fmtDate(String(sub.trial_ends_at).slice(0, 10)) : (sub.current_period_end ? 'deri më ' + fmtDate(String(sub.current_period_end).slice(0, 10)) : 'pa datë skadence');
+  const planCards = admin && plans.length ? `<div class="frow" style="align-items:stretch;margin-top:10px">${plans.map(p => `<div class="panel" style="flex:1;min-width:170px;border:1px solid ${p.code === plan.code ? '#2563eb' : 'var(--line)'};background:${p.code === plan.code ? '#eff6ff' : '#fff'};padding:12px">
+      <div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(p.name)}</b>${p.code === plan.code ? '<span class="badge b-blue">Aktual</span>' : ''}</div>
+      <div style="font-size:18px;font-weight:800;margin:7px 0">${somMoneyCents(p.price_monthly_cents)}</div>
+      <div class="muted small">${somLimit(p.max_users, 'përdorues')} · ${somLimit(p.max_storage_mb, 'MB')}</div>
+      ${p.code !== plan.code && p.code !== 'free' ? `<button class="btn ${p.provider_price_id ? 'primary' : 'gray'} sm" style="margin-top:10px" onclick="startSomBilling('${esc(p.code)}')">${p.provider_price_id ? 'Zgjidh planin' : 'Konfiguro pagesën'}</button>` : ''}
+    </div>`).join('')}</div>` : '';
+  const members = admin ? `<div style="margin-top:14px"><h3 style="margin-bottom:7px">Anëtarët e kompanisë</h3><table class="tbl"><tr><th>Emri</th><th>Roli</th><th>Departamenti</th><th>Statusi</th></tr>${(S.users || []).map(u => `<tr><td><b>${esc(u.name)}</b><br><span class="muted small">${esc(u.email || '')}</span></td><td><select onchange="updateSomMember('${u.id}',this.value,null)" ${u.id === currentUserId ? 'disabled' : ''}><option value="employee" ${u.role === 'employee' ? 'selected' : ''}>Punonjës</option><option value="manager" ${u.role === 'manager' ? 'selected' : ''}>Menaxher</option><option value="coordinator" ${u.role === 'coordinator' ? 'selected' : ''}>Koordinator</option><option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Administrator</option></select></td><td>${esc(u.dept || '—')}</td><td><select onchange="updateSomMember('${u.id}',null,this.value)" ${u.id === currentUserId ? 'disabled' : ''}><option value="active" ${u.active !== false ? 'selected' : ''}>Aktiv</option><option value="suspended" ${u.active === false ? 'selected' : ''}>Pezulluar</option><option value="removed">Hequr</option></select></td></tr>`).join('')}</table></div>` : '';
+  return `<section class="panel" style="margin-bottom:14px;border:1px solid #bfdbfe;background:linear-gradient(135deg,#f8fbff,#fff)">
+    <div style="display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap"><div style="flex:1;min-width:220px"><div class="kicker">Hapësira e kompanisë</div><h2 style="margin:2px 0">${esc(tenant.name || 'SOM')}</h2><div class="muted small">${esc(tenant.slug || '')} · ${esc(somSubscriptionAL(sub.status))} · ${esc(period)}</div></div><div style="text-align:right"><div class="badge ${sub.status === 'active' ? 'b-green' : sub.status === 'past_due' ? 'b-red' : 'b-amber'}">${esc(somSubscriptionAL(sub.status))}</div><div class="muted small" style="margin-top:5px">${esc(plan.name || sub.plan_code || '—')} · ${somMoneyCents(plan.price_monthly_cents)}</div></div></div>
+    <div class="cards" style="grid-template-columns:repeat(3,1fr);margin-top:12px"><div class="card"><div class="label">Përdoruesit</div><div class="value">${usage.users || 0}</div><div class="note">nga ${somLimit(userMax, '')}</div>${somUsageBar(usage.users, userMax, '#2563eb')}</div><div class="card"><div class="label">Storage</div><div class="value">${Number(usage.storage_mb || 0).toFixed(1)} MB</div><div class="note">nga ${somLimit(storageMax, 'MB')}</div>${somUsageBar(usage.storage_mb, storageMax, '#0f766e')}</div><div class="card"><div class="label">Të dhëna</div><div class="value">${Number(usage.tasks || 0) + Number(usage.documents || 0) + Number(usage.purchases || 0)}</div><div class="note">detyrë · dokumente · blerje</div></div></div>
+    ${admin && sub.provider === 'stripe' && sub.provider_customer_id ? '<button class="btn gray sm" onclick="openSomBillingPortal()">Menaxho pagesën</button>' : ''}${planCards}
+    ${admin ? `<div class="settings-section" style="margin-top:14px"><h3>Fto përdorues të rinj</h3><div class="frow"><div class="f"><label>Emaili</label><input id="som-invite-email" type="email" placeholder="punonjes@kompania.al"></div><div class="f"><label>Roli</label><select id="som-invite-role"><option value="employee">Punonjës</option><option value="manager">Menaxher</option><option value="coordinator">Koordinator</option></select></div><div class="f"><label>Departamenti</label><input id="som-invite-dept" type="text" placeholder="Administratë"></div></div><button class="btn primary sm" onclick="inviteSomMember()">Krijo ftesën</button>${somInviteResult ? `<div class="info-note" style="margin-top:8px;word-break:break-all">Lidhja e ftesës: <a href="${esc(somInviteResult)}" target="_blank" rel="noopener">${esc(somInviteResult)}</a></div>` : ''}</div>` : ''}
+    ${members}
+  </section>`;
+}
 function renderSettings() {
   const c = S.settings.company || {};
   const stockKeys = Object.keys(S.settings.stock || {});
@@ -5563,6 +5704,7 @@ function renderSettings() {
       <div class="settings-tools">${exportBtn()}</div>
     </div>
     ${onlyCoord ? '<div class="info-note">🔒 Vetëm koordinatori mund të ndryshojë konfigurimin. Mund ta shikoni, por jo ta ruani.</div>' : ''}
+    ${renderTenantAdmin()}
 
     <div class="settings-layout">
       <section class="panel settings-main">
@@ -6277,7 +6419,8 @@ navigate('dashboard');
       reason: r.reason || '', decidedBy: r.decided_by || null, at: r.created_at
     }),
     users: r => ({
-      id: r.id, name: r.full_name, role: r.role, dept: r.dept || '', tech: !!r.tech, email: r.email || ''
+      id: r.id, name: r.full_name, role: r.role, dept: r.dept || '', tech: !!r.tech, email: r.email || '',
+      active: r.active !== false, membershipStatus: r.active === false ? 'suspended' : 'active'
     }),
     notifications: r => ({
       id: r.id, userId: r.user_id, type: r.type, title: r.title, body: r.body || '',
@@ -6373,6 +6516,56 @@ navigate('dashboard');
     };
   }
 
+  async function konteksti() {
+    const raw = await api('/rest/v1/rpc/som_get_context', { method: 'POST', body: {} });
+    return Array.isArray(raw) ? (raw[0] || {}) : (raw || {});
+  }
+
+  async function krijoKompanine(name, slug, plan) {
+    const raw = await api('/rest/v1/rpc/som_create_tenant', {
+      method: 'POST', body: { p_name: name, p_slug: slug, p_plan_code: plan || 'starter' }
+    });
+    return Array.isArray(raw) ? (raw[0] || {}) : (raw || {});
+  }
+
+  async function pranoFtesen(token, fullName, dept) {
+    const raw = await api('/rest/v1/rpc/som_accept_invite', {
+      method: 'POST', body: { p_token: token, p_full_name: fullName || null, p_dept: dept || null }
+    });
+    return Array.isArray(raw) ? (raw[0] || {}) : (raw || {});
+  }
+
+  async function krijoFtesen(email, role, dept) {
+    const raw = await api('/rest/v1/rpc/som_create_invite', {
+      method: 'POST', body: { p_email: email, p_role: role || 'employee', p_dept: dept || null }
+    });
+    return Array.isArray(raw) ? (raw[0] || {}) : (raw || {});
+  }
+
+  async function ndryshoAnetar(userId, role, status, dept) {
+    const raw = await api('/rest/v1/rpc/som_update_member', {
+      method: 'POST', body: { p_user_id: userId, p_role: role || null, p_status: status || null, p_dept: dept || null }
+    });
+    return Array.isArray(raw) ? (raw[0] || {}) : (raw || {});
+  }
+
+  async function planet() {
+    return await api('/rest/v1/som_plans?select=code,name,price_monthly_cents,max_users,max_storage_mb,features,provider_price_id&active=eq.true&order=price_monthly_cents.asc');
+  }
+
+  async function billing(action, planCode) {
+    const s = sesion();
+    const res = await fetch(CFG.url + '/functions/v1/billing/checkout', {
+      method: 'POST',
+      headers: { apikey: CFG.key, Authorization: 'Bearer ' + ((s && s.access_token) || CFG.key), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: action || 'checkout', plan_code: planCode || null })
+    });
+    const txt = await res.text();
+    let data = null; try { data = txt ? JSON.parse(txt) : null; } catch (e) { data = null; }
+    if (!res.ok) { const err = new Error((data && data.error) || ('Billing HTTP ' + res.status)); err.status = res.status; throw err; }
+    return data || {};
+  }
+
   async function terhiqGjithcka() {
     const dalje = {};
     for (const celes in TABELA) {
@@ -6397,6 +6590,27 @@ navigate('dashboard');
     } catch (e) {
       dalje.settingsState = null;
       console.warn('[SOM] terheqja e cilësimeve dështoi: ' + e.message);
+    }
+    try {
+      dalje.tenantContext = await konteksti();
+    } catch (e) {
+      dalje.tenantContext = null;
+      console.warn('[SOM] konteksti i kompanisë dështoi: ' + e.message);
+    }
+    try {
+      dalje.plans = await planet();
+    } catch (e) {
+      dalje.plans = [];
+      console.warn('[SOM] katalogu i planeve dështoi: ' + e.message);
+    }
+    /* Statusi dhe roli administrativ ruhen te memberships. Nëse migrimi i
+       anëtarëve nuk është ende i pranishëm, profile-t e zakonshme vazhdojnë
+       të punojnë si fallback dhe UI-ja nuk bllokohet. */
+    try {
+      dalje.tenantMembers = await api('/rest/v1/som_tenant_memberships?select=user_id,role,status,tenant_id');
+    } catch (e) {
+      dalje.tenantMembers = [];
+      console.warn('[SOM] statuset e anëtarëve dështuan: ' + e.message);
     }
     return dalje;
   }
@@ -6438,7 +6652,8 @@ navigate('dashboard');
 
   /* ---------------------------------------------------------------- 7. Nisja */
   window.SOMLink = {
-    aktiv: modulAktiv, keSesion, online, terhiqGjithcka, terhiqSettings,
+    aktiv: modulAktiv, keSesion, online, terhiqGjithcka, terhiqSettings, konteksti,
+    krijoKompanine, pranoFtesen, krijoFtesen, ndryshoAnetar, planet, billing,
     ruajSettings, dergoRresht,
     uuid,
     /* thërritet pas login-it: mbush S-në me të dhëna reale */
@@ -6505,8 +6720,12 @@ navigate('dashboard');
 
   const SKEY = 'som.session.v1';
   const PKEY = 'som.profile.v1';
+  let authMode = 'login';
 
   function sesion() { try { return JSON.parse(localStorage.getItem(SKEY) || 'null'); } catch (e) { return null; } }
+  function inviteFromUrl() {
+    try { return new URLSearchParams(location.search).get('invite') || ''; } catch (e) { return ''; }
+  }
   function profili() { try { return JSON.parse(localStorage.getItem(PKEY) || 'null'); } catch (e) { return null; } }
 
   async function api(path, opt) {
@@ -6566,37 +6785,72 @@ navigate('dashboard');
   }
 
   /* ---------------------------------------------------------- ekrani */
+  function vendosMode(mode, note) {
+    authMode = mode === 'signup' ? 'signup' : 'login';
+    const signup = authMode === 'signup';
+    const title = document.getElementById('som-login-title');
+    const sub = document.getElementById('som-login-sub');
+    const submit = document.getElementById('som-hyr');
+    const toggle = document.getElementById('som-toggle');
+    const intro = document.getElementById('som-login-intro');
+    ['som-name-wrap','som-company-wrap','som-slug-wrap','som-dept-wrap','som-invite-wrap'].forEach(id => {
+      const el = document.getElementById(id); if (el) el.style.display = signup ? '' : 'none';
+    });
+    if (title) title.textContent = signup ? 'Krijo hapësirën e kompanisë' : 'Hyr në llogarinë tënde';
+    if (sub) sub.textContent = signup ? 'Hap një kompani të re ose prano një ftesë nga një kompani ekzistuese.' : 'Përdor emailin e punës dhe fjalëkalimin.';
+    if (submit) submit.textContent = signup ? 'Krijo llogarinë' : 'Hyr';
+    if (toggle) toggle.textContent = signup ? 'Ke llogari? Hyr këtu' : 'Je kompani e re? Krijo llogari';
+    if (intro) intro.textContent = note || (signup ? 'Për një kompani të re plotëso emrin dhe slug-un. Për ftesë, përdor token-in e marrë nga administrata.' : '');
+    const invite = document.getElementById('som-invite');
+    if (invite && inviteFromUrl()) invite.value = inviteFromUrl();
+    const company = document.getElementById('som-company');
+    const slug = document.getElementById('som-slug');
+    if (company) company.required = signup && !((document.getElementById('som-invite') || {}).value || inviteFromUrl());
+    if (slug) slug.required = signup && !((document.getElementById('som-invite') || {}).value || inviteFromUrl());
+  }
+
   function ndert() {
     stil();
+    const existing = document.getElementById('som-login');
+    if (existing) { vendosMode(authMode); return; }
     const d = document.createElement('div');
     d.id = 'som-login';
     d.innerHTML =
       '<div class="kuti">' +
         '<div class="marka"><div class="logo">SOM</div><b>Sistemi i Operacioneve</b></div>' +
-        '<h1>Hyr në llogarinë tënde</h1>' +
-        '<div class="nën">Përdor emailin e punës dhe fjalëkalimin.</div>' +
+        '<h1 id="som-login-title">Hyr në llogarinë tënde</h1>' +
+        '<div class="nën" id="som-login-sub">Përdor emailin e punës dhe fjalëkalimin.</div>' +
+        '<div id="som-login-intro" style="min-height:16px;color:#64748b;font-size:11.5px;line-height:1.4"></div>' +
         '<form id="som-login-form" autocomplete="on">' +
+          '<div id="som-name-wrap" style="display:none"><label for="som-name">Emri i plotë</label><input id="som-name" type="text" autocomplete="name" placeholder="Emri Mbiemri"></div>' +
           '<label for="som-email">Emaili</label>' +
           '<input id="som-email" type="email" name="email" autocomplete="username" placeholder="emri@kompania.al" required>' +
           '<label for="som-pass">Fjalëkalimi</label>' +
           '<div class="fshih"><input id="som-pass" type="password" name="password" autocomplete="current-password" placeholder="••••••••" required>' +
             '<button type="button" id="som-sy">Shfaq</button></div>' +
+          '<div id="som-company-wrap" style="display:none"><label for="som-company">Emri i kompanisë</label><input id="som-company" type="text" placeholder="Kompania ime"></div>' +
+          '<div id="som-slug-wrap" style="display:none"><label for="som-slug">Identifikuesi i kompanisë</label><input id="som-slug" type="text" placeholder="kompania-ime" pattern="[A-Za-z0-9-]{3,63}"></div>' +
+          '<div id="som-dept-wrap" style="display:none"><label for="som-dept">Departamenti (opsional)</label><input id="som-dept" type="text" placeholder="Administratë"></div>' +
+          '<div id="som-invite-wrap" style="display:none"><label for="som-invite">Token ftese (opsional)</label><input id="som-invite" type="text" placeholder="Token-i nga administrata"></div>' +
           '<button class="buton" id="som-hyr" type="submit">Hyr</button>' +
+          '<button type="button" id="som-toggle" style="width:100%;margin-top:10px;border:0;background:none;color:#334155;cursor:pointer;font-size:12px">Je kompani e re? Krijo llogari</button>' +
           '<div class="gabim" id="som-g"></div>' +
         '</form>' +
-        '<div class="fund">Llogaria krijohet nga <b>administrata</b> e kompanisë.<br>Nëse s\'hyn dot, kontakto koordinatorin.</div>' +
-
+        '<div class="fund" id="som-login-foot">Nëse s\'hyn dot, kontakto koordinatorin.</div>' +
       '</div>';
     document.body.appendChild(d);
-
     document.getElementById('som-sy').onclick = function () {
       const p = document.getElementById('som-pass');
-      const on = p.type === 'password';
-      p.type = on ? 'text' : 'password';
-      this.textContent = on ? 'Fshih' : 'Shfaq';
+      const on = p.type === 'password'; p.type = on ? 'text' : 'password'; this.textContent = on ? 'Fshih' : 'Shfaq';
+    };
+    document.getElementById('som-toggle').onclick = function () { vendosMode(authMode === 'login' ? 'signup' : 'login'); };
+    document.getElementById('som-invite').oninput = function () {
+      const hasInvite = !!this.value.trim();
+      const c = document.getElementById('som-company'); const s = document.getElementById('som-slug');
+      if (c) c.required = !hasInvite; if (s) s.required = !hasInvite;
     };
     document.getElementById('som-login-form').onsubmit = hyr;
-
+    vendosMode(authMode);
   }
 
   function gabim(t) {
@@ -6605,43 +6859,84 @@ navigate('dashboard');
   }
 
   /* ---------------------------------------------------------- hyrja */
+  async function regjistro() {
+    const name = document.getElementById('som-name').value.trim();
+    const email = document.getElementById('som-email').value.trim();
+    const pass = document.getElementById('som-pass').value;
+    const company = document.getElementById('som-company').value.trim();
+    const slug = document.getElementById('som-slug').value.trim();
+    const dept = document.getElementById('som-dept').value.trim();
+    const invite = document.getElementById('som-invite').value.trim() || inviteFromUrl();
+    const b = document.getElementById('som-hyr');
+    if (!name || !email || !pass) { gabim('Plotëso emrin, emailin dhe fjalëkalimin.'); return; }
+    if (pass.length < 6) { gabim('Fjalëkalimi duhet të ketë të paktën 6 karaktere.'); return; }
+    if (!invite && (!company || !slug)) { gabim('Për kompani të re kërkohet emri dhe identifikuesi.'); return; }
+    b.disabled = true; b.textContent = 'Po krijoj llogarinë…';
+    try {
+      let s = sesion();
+      if (!s || !s.access_token || !s.user || String(s.user.email || '').toLowerCase() !== email.toLowerCase()) {
+        s = await api('/auth/v1/signup', { method: 'POST', body: { email, password: pass, data: { full_name: name } } });
+        if (!s || !s.access_token || !s.user) throw new Error('Llogaria u krijua. Kontrollo emailin dhe hyr përsëri.');
+        localStorage.setItem(SKEY, JSON.stringify(s));
+      }
+      b.textContent = 'Po përgatis kompaninë…';
+      if (invite) await window.SOMLink.pranoFtesen(invite, name, dept);
+      else await window.SOMLink.krijoKompanine(company, slug, 'starter');
+      const rows = await api('/rest/v1/profiles?select=*&id=eq.' + s.user.id);
+      const p = rows && rows[0];
+      if (!p) throw new Error('Profili nuk u krijua. Provo përsëri.');
+      localStorage.setItem(PKEY, JSON.stringify(p));
+      await nisja(p);
+    } catch (e) {
+      let m = e.message || 'Regjistrimi dështoi.';
+      if (/already registered|already been registered/i.test(m)) m = 'Ky email ekziston. Hyr në vend të regjistrimit.';
+      if (/Failed to fetch|NetworkError|Load failed/i.test(m)) m = 'Nuk lidhem dot me serverin. Kontrollo internetin.';
+      gabim(m); b.disabled = false; b.textContent = 'Krijo llogarinë';
+    }
+  }
+
   async function hyr(ev) {
     if (ev) ev.preventDefault();
+    if (authMode === 'signup') { await regjistro(); return; }
     const email = document.getElementById('som-email').value.trim();
     const pass = document.getElementById('som-pass').value;
     const b = document.getElementById('som-hyr');
     const g = document.getElementById('som-g');
     g.classList.remove('on');
-
     if (!email || !pass) { gabim('Plotëso emailin dhe fjalëkalimin.'); return; }
     if (!navigator.onLine) { gabim('Nuk ka lidhje interneti. Lidhu dhe provo përsëri.'); return; }
-
     b.disabled = true; b.textContent = 'Po kontrolloj…';
     try {
       const s = await api('/auth/v1/token?grant_type=password', { method: 'POST', body: { email, password: pass } });
       localStorage.setItem(SKEY, JSON.stringify(s));
-
       const rows = await api('/rest/v1/profiles?select=*&id=eq.' + s.user.id);
       const p = rows && rows[0];
-      if (!p) throw new Error('Kjo llogari nuk ka profil pune. Kontakto administratën.');
+      if (!p) throw new Error('Profili nuk u krijua. Për një kompani të re përdor “Krijo llogari”.');
       localStorage.setItem(PKEY, JSON.stringify(p));
-
       b.textContent = 'Po hap sistemin…';
       await nisja(p);
     } catch (e) {
       localStorage.removeItem(SKEY); localStorage.removeItem(PKEY);
       let m = e.message || 'Hyrja dështoi.';
       if (/Invalid login credentials/i.test(m)) m = 'Email ose fjalëkalim i gabuar. Provo përsëri.';
-      else if (/Email not confirmed/i.test(m)) m = 'Emaili nuk është konfirmuar. Kontakto administratën.';
+      else if (/Email not confirmed/i.test(m)) m = 'Emaili nuk është konfirmuar. Kontrollo emailin.';
       else if (/Failed to fetch|NetworkError|Load failed/i.test(m)) m = 'Nuk lidhem dot me serverin. Kontrollo internetin.';
-      gabim(m);
-      b.disabled = false; b.textContent = 'Hyr';
+      gabim(m); b.disabled = false; b.textContent = 'Hyr';
     }
   }
 
   /* ---------------------------------------------------------- nisja pas hyrjes */
   async function nisja(p) {
     try {
+      const context = await window.SOMLink.konteksti();
+      if (!context || !context.tenant) {
+        ndert();
+        vendosMode('signup', 'Kjo llogari nuk ka ende kompani. Krijo një kompani të re ose përdor një token ftese.');
+        const email = document.getElementById('som-email'); if (email && p.email) email.value = p.email;
+        const name = document.getElementById('som-name'); if (name && p.full_name) name.value = p.full_name;
+        const b = document.getElementById('som-hyr'); if (b) { b.disabled = false; b.textContent = 'Krijo llogarinë'; }
+        return;
+      }
       const d = await window.SOMLink.terhiqGjithcka();
       if (typeof window.SOMNis === 'function') { window.SOMNis(d, p); }
       else { console.warn('[SOM] SOMNis mungon — gjendja nuk u zëvendësua'); }
@@ -6714,8 +7009,20 @@ navigate('dashboard');
   window.SOMNis = function (db, profili) {
     const u = siPerdorues(profili);
 
-    /* përdoruesit: lista e plotë + unë (edhe nëse RLS fsheh të tjerët) */
-    let users = (db.users || []).slice();
+    /* përdoruesit: lista e plotë + unë (edhe nëse RLS fsheh të tjerët).
+       Roli/statusi merret nga memberships kur endpoint-i është i disponueshëm;
+       profile.active mbetet fallback për instalimet para migration-it. */
+    const membersById = {};
+    (db.tenantMembers || []).forEach(m => { if (m && m.user_id) membersById[m.user_id] = m; });
+    let users = (db.users || []).map(x => {
+      const m = membersById[x.id] || {};
+      const membershipStatus = m.status || x.membershipStatus || (x.active === false ? 'suspended' : 'active');
+      return Object.assign({}, x, {
+        role: m.role || x.role,
+        active: membershipStatus === 'active' && x.active !== false,
+        membershipStatus
+      });
+    });
     if (!users.some(x => x.id === u.id)) users.unshift(u);
 
     /* Bashkimi me lokalen: pajisja që ka qenë më parë në re (_cloud) i mban
@@ -6794,6 +7101,8 @@ navigate('dashboard');
       sysorders: bashko('sysorders', db.sysorders),
       settings,
       _settingsSync: settingsSync,
+      _tenantContext: db.tenantContext || null,
+      _plans: Array.isArray(db.plans) ? db.plans : [],
       session: { userId: u.id },
       protocolSeq: Number(lokale && lokale.protocolSeq) || 0,
       _cloud: true
@@ -6817,7 +7126,7 @@ navigate('dashboard');
     if (tag) { tag.textContent = 'SOM · LLOGARI E VËRTETË'; tag.style.background = '#166534'; tag.style.color = '#fff'; tag.style.display = 'inline-block'; }
 
     /* shirit statusi lart */
-    shirit(u);
+    shirit(u, db.tenantContext || S._tenantContext || null);
 
     /* rindërto pamjen */
     if (typeof window.refresh === 'function') window.refresh();
@@ -6826,17 +7135,27 @@ navigate('dashboard');
   };
 
   /* ------------------------------------------------------------- 2. Shiriti */
-  function shirit(u) {
+  function shirit(u, ctx) {
     const host = document.querySelector('.topbar');
-    if (!host || document.getElementById('som-shirit')) return;
+    if (!host) return;
+    const existing = document.getElementById('som-shirit');
+    if (existing) {
+      const company = existing.querySelector('[data-company]');
+      if (company) company.textContent = ctx && ctx.tenant ? (ctx.tenant.name || ctx.tenant.slug || '') : '';
+      return;
+    }
     const d = document.createElement('div');
     d.id = 'som-shirit';
     d.className = 'acting';
     d.style.cssText = 'display:flex;align-items:center;gap:8px';
-    d.innerHTML = '<span style="font-size:11px;color:#64748b">Hyr si</span>' +
+    d.innerHTML = '<span style="font-size:11px;color:#64748b">Kompania</span>' +
+      '<b data-company style="font-size:12.5px;color:#0f766e"></b>' +
+      '<span style="font-size:11px;color:#64748b">· përdoruesi</span>' +
       '<b style="font-size:12.5px">' + String(u.name).replace(/[<>]/g, '') + '</b>' +
       '<button id="som-dal" style="margin-left:6px;border:1px solid #cbd5e1;background:#fff;border-radius:7px;' +
       'padding:5px 9px;font-size:11.5px;cursor:pointer;color:#334155;font-weight:600">Dil</button>';
+    const company = d.querySelector('[data-company]');
+    if (company) company.textContent = ctx && ctx.tenant ? (ctx.tenant.name || ctx.tenant.slug || '') : '';
     const bell = document.getElementById('bell-count');
     const ref = bell ? bell.closest('.bell') : null;
     if (ref && ref.parentNode === host) host.insertBefore(d, ref);
@@ -6892,6 +7211,7 @@ navigate('dashboard');
         equipment: [], templates: [], inspections: [], workOrders: [], notifications: [],
         leave: [], sysorders: [],
         settings: settingsParaResetit,
+        _tenantContext: null,
         session: { userId: '00000000-0000-4000-8000-000000000000' },
         protocolSeq: protocolSeqParaResetit, _cloud: true, _bosh: true
       };
