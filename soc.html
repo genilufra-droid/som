@@ -171,6 +171,38 @@
   }
   .tabs { display:flex; gap:4px; border-bottom:2px solid var(--line); margin-bottom:16px; flex-wrap:wrap; }
   .tab { padding:9px 14px; font-size:13px; font-weight:600; color:var(--muted); cursor:pointer; border-bottom:2px solid transparent; margin-bottom:-2px; }
+  .boot-page { max-width:980px; margin:0 auto; }
+  .boot-hero { display:flex; align-items:center; gap:14px; background:linear-gradient(135deg,#eef2ff,#fff); border:1px solid #dbe4fb; border-radius:14px; padding:18px 20px; margin-bottom:14px; }
+  .boot-avatar { width:44px; height:44px; border-radius:13px; display:flex; align-items:center; justify-content:center; background:var(--blue); color:#fff; font-size:23px; flex:none; box-shadow:0 5px 14px rgba(62,99,221,.22); }
+  .boot-hero h2 { margin:0; font-size:17px; }
+  .boot-hero p { margin-top:4px; color:var(--muted); font-size:12px; line-height:1.45; }
+  .boot-chat { padding:0; overflow:hidden; }
+  .boot-thread { min-height:98px; max-height:250px; overflow:auto; padding:17px 20px 5px; }
+  .boot-bubble { max-width:86%; padding:10px 12px; border-radius:12px; margin-bottom:9px; font-size:13px; line-height:1.5; }
+  .boot-bubble.bot { background:#f5f7fb; border:1px solid #e6eaf2; color:var(--text); }
+  .boot-bubble.user { background:#eef2ff; color:#243b85; margin-left:auto; }
+  .boot-bubble b { font-weight:800; }
+  .boot-compose { border-top:1px solid var(--line); padding:13px 14px 14px; background:#fbfcff; }
+  .boot-compose textarea { min-height:72px; max-height:150px; resize:vertical; width:100%; border:1px solid #cfd8ed; border-radius:10px; padding:10px 12px; font:inherit; font-size:13px; line-height:1.45; background:#fff; }
+  .boot-compose textarea:focus { outline:2px solid #dbe4ff; border-color:#91a8ed; }
+  .boot-compose-row { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-top:9px; }
+  .boot-hint { color:var(--muted); font-size:11.5px; line-height:1.4; }
+  .boot-shortcuts { display:flex; flex-wrap:wrap; gap:7px; margin-top:10px; }
+  .boot-shortcuts .btn { font-size:12px; }
+  .boot-result { margin:0 20px 12px; padding:10px 12px; border-radius:9px; background:#e9f8ef; border:1px solid #bfe9ce; color:#17683f; font-size:12.5px; line-height:1.45; }
+  .boot-result.warn { background:#fff8e8; border-color:#f4d28c; color:#805b10; }
+  .boot-flow { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-top:14px; }
+  .boot-flow .panel { margin:0; padding:14px; border-top:3px solid #dbe4fb; }
+  .boot-flow h3 { font-size:13px; margin-bottom:5px; }
+  .boot-flow p { color:var(--muted); font-size:11.5px; line-height:1.45; }
+  @media (max-width:700px) {
+    .boot-hero { align-items:flex-start; padding:15px; }
+    .boot-thread { padding-left:14px; padding-right:14px; }
+    .boot-compose { padding:12px; }
+    .boot-compose-row { align-items:stretch; flex-direction:column; }
+    .boot-compose-row .btn { width:100%; justify-content:center; }
+    .boot-flow { grid-template-columns:1fr; }
+  }
   .tab.active { color:var(--blue); border-bottom-color:var(--blue); }
   .tab .n { background:#eef1f6; border-radius:10px; padding:0 7px; font-size:11px; margin-left:4px; }
   .tab.active .n { background:#eef2ff; color:var(--blue); }
@@ -2092,6 +2124,49 @@ ${merges.length ? `<mergeCells>${merges.map(m => `<mergeCell ref="${m}"/>`).join
   function rules() {
     const out = [];
     const add = (type, refId, userId, title, detail, sev, dueDays) => out.push({ type, refId, userId, title, detail, sev, dueDays });
+    const accountOrder = (type, refId) => (S.sysorders || []).find(o => o.type === type && o.refId === refId);
+    const dueFrom = date => date ? dayDiff(date, today()) : 0;
+
+    /* 0. Çdo shënim i krijuar nga Chat Boot merr menjëherë një kërkesë
+       llogarie. Rregulli rikthehet edhe pas hyrjes nga cloud: urdhri ruan
+       llojin/refId edhe kur fusha ndihmëse `source` nuk është në skemën e
+       vjetër të bazës. */
+    S.tasks.filter(t => t.source === 'chat_boot' && !['completed', 'cancelled'].includes(t.status))
+      .forEach(t => {
+        const order = accountOrder('chat_boot_task', t.id);
+        if (order && order.status === 'done') return;
+        add('chat_boot_task', t.id, t.ownerId,
+          `Kërkohet llogari për detyrën: "${t.title}"`,
+          `Detyra u krijua nga Chat Boot. Merre përsipër, përditëso progresin dhe mbylle deri më ${fdate(t.dueDate)}.`,
+          t.priority === 'critical' || t.priority === 'high' ? 'high' : 'normal', dueFrom(t.dueDate));
+      });
+    S.inspections.filter(i => i.source === 'chat_boot' && i.status !== 'completed')
+      .forEach(i => {
+        const e = S.equipment.find(x => x.id === i.equipmentId) || {};
+        const fallback = (S.users.find(u => u.tech && u.dept === 'Mirëmbajtje') || S.users.find(u => u.tech) || {}).id;
+        const order = accountOrder('chat_boot_inspection', i.id);
+        if (order && order.status === 'done') return;
+        add('chat_boot_inspection', i.id, i.inspectorId || fallback || currentUserId,
+          `Kërkohet llogari për inspektimin: ${e.name || 'pajisja'}`,
+          `Inspektimi u krijua nga Chat Boot. Kryeje dhe dorëzo çdo zë kontrolli deri më ${fdate(i.scheduledAt)}.`,
+          'normal', dueFrom(i.scheduledAt));
+      });
+    /* Pas një rikthimi nga cloud, `source` mund të mos jetë ruajtur nga
+       instalimet e vjetra; një urdhër i hapur mjafton ta mbajë llogarinë gjallë. */
+    (S.sysorders || []).filter(o => o.status !== 'done' && o.type === 'chat_boot_task').forEach(o => {
+      const t = S.tasks.find(x => x.id === o.refId);
+      if (t && !['completed', 'cancelled'].includes(t.status) && t.source !== 'chat_boot')
+        add('chat_boot_task', t.id, t.ownerId || o.userId, `Kërkohet llogari për detyrën: "${t.title}"`,
+          `Detyra e krijuar nga Chat Boot mbetet e hapur. Përditëso progresin dhe mbylle deri më ${fdate(t.dueDate)}.`, 'normal', dueFrom(t.dueDate));
+    });
+    (S.sysorders || []).filter(o => o.status !== 'done' && o.type === 'chat_boot_inspection').forEach(o => {
+      const i = S.inspections.find(x => x.id === o.refId);
+      if (i && i.status !== 'completed') {
+        const e = S.equipment.find(x => x.id === i.equipmentId) || {};
+        add('chat_boot_inspection', i.id, i.inspectorId || o.userId, `Kërkohet llogari për inspektimin: ${e.name || 'pajisja'}`,
+          `Inspektimi i krijuar nga Chat Boot mbetet i hapur. Kryeje deri më ${fdate(i.scheduledAt)}.`, 'normal', dueFrom(i.scheduledAt));
+      }
+    });
 
     // 1. Detyra të vonuara pa arsye
     S.tasks.filter(t => t.status !== 'completed' && t.status !== 'cancelled' && t.dueDate < today())
@@ -3824,6 +3899,7 @@ function notifyCoords(type, title, body) { S.users.filter(u => ['coordinator','a
 // ---------------- Navigation ----------------
 const NAV = [
   { id:'dashboard',    label:'Paneli',            icon:'grid' },
+  { id:'boot',         label:'Chat Boot',         icon:'bot' },
   { id:'boss',         label:'Eprori',            icon:'bot' },
   { id:'tasks',        label:'Detyrat',           icon:'check' },
   { id:'documents',    label:'Dokumentet',        icon:'folder' },
@@ -3856,7 +3932,8 @@ const VIEW_META = {
   settings:    ['Konfigurimi i Kompanisë', 'Të dhënat e kompanisë, departamentet dhe rregullat e sistemit'],
   reports:     ['Raportet & Printimi', 'PDF, Excel dhe printim për çdo të dhënë të kompanisë'],
   notifications:['Njoftimet', 'Kujtues, eskaluarje dhe alarme'],
-  guide:       ['Si funksionon ky sistem', 'Tur i shkurtër: çfarë bën, kush përgjigjet dhe ku gjendet çdo gjë']
+  boot:         ['Chat Boot — krijo nga një shënim', 'Shkruaj natyrshëm; sistemi e kthen në detyrë ose inspektim dhe kërkon llogari automatikisht'],
+  guide:        ['Si funksionon ky sistem', 'Tur i shkurtër: çfarë bën, kush përgjigjet dhe ku gjendet çdo gjë']
 };
 function navBadges() {
   const overdue = S.tasks.filter(isOverdue).length;
@@ -3899,6 +3976,7 @@ function renderView() {
                people: () => (window.renderPeople ? window.renderPeople() : '<div class="empty">Duke u ngarkuar…</div>'),
                llogaria: () => (window.renderLlogaria ? window.renderLlogaria() : '<div class="empty">Duke u ngarkuar…</div>'),
                notifications: () => (window.renderNotifications ? window.renderNotifications() : renderLegacyNotifs()),
+               boot: () => (window.renderChatBoot ? window.renderChatBoot() : '<div class="empty">Chat Boot po ngarkohet…</div>'),
                guide: () => renderGuide(),
                leave: renderLeave, settings: renderSettings,
                reports: () => (window.renderReports ? window.renderReports() : '<div class="empty">Raportet po ngarkohen…</div>') }[currentView];
@@ -3934,7 +4012,10 @@ function barCls(v) { return v >= 85 ? 'g' : v >= 65 ? 'a' : 'r'; }
 
 // ---------------- Dashboard ----------------
 function renderDashboard() {
-  const tourBanner = '';
+  const tourBanner = `<div class="panel" style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 16px;margin-bottom:14px;background:linear-gradient(135deg,#eef2ff,#fff);border-color:#dbe4fb">
+    <div style="display:flex;align-items:center;gap:10px;min-width:0"><span style="font-size:24px">🤖</span><div><b style="font-size:13.5px">Ke një shënim të ri?</b><div class="muted small">Shkruaje natyrshëm dhe Chat Boot e kthen në detyrë ose inspektim — me llogari automatike.</div></div></div>
+    <button class="btn primary sm" onclick="navigate('boot')" style="white-space:nowrap">Shkruaj shënim</button>
+  </div>`;
   const overdue = S.tasks.filter(isOverdue);
   const dueToday = S.tasks.filter(t => t.dueDate === today() && !['completed','cancelled'].includes(t.status));
   const weekTasks = S.tasks.filter(t => t.status !== 'cancelled' && dayDiff(t.dueDate, today()) >= -6 && dayDiff(t.dueDate, today()) <= 0);
@@ -4341,6 +4422,7 @@ function finishComplete(t, reason) {
   t.updates.push({ by: t.ownerId, at: new Date().toISOString(), note: late ? `Përfunduar ${late} ditë vonë` : 'Përfunduar në afat', progress: 100 });
   if (reason) notifyCoords('delay_submitted', 'Arsyeja e vonesës u dorëzua', `"${t.title}" (${uname(t.ownerId)}) — ${late} ditë vonë: ${reason}`);
   save(); closeModal(); refresh();
+  if (window.SOMBoss && SOMBoss.kick) setTimeout(() => SOMBoss.kick(), 400);
   toast(late ? `Përfunduar <b>${late} ditë vonë</b> — arsyeja e vonesës u regjistrua` : 'Detyra u përfundua në afat ✅');
 }
 function openDelayModal(id) {
@@ -5175,7 +5257,9 @@ function submitInspection() {
     notifyCoords('work_order', 'Inspektim i dështuar → urdhër pune', `${e.name}: ${fails.join(', ')}`);
     msg = '⚠️ DËSHTIM — urdhri i punës u krijua automatikisht';
   }
-  save(); closeModal(); refresh(); toast(msg);
+  save(); closeModal(); refresh();
+  if (window.SOMBoss && SOMBoss.kick) setTimeout(() => SOMBoss.kick(), 400);
+  toast(msg);
 }
 
 function equipmentHistory(id) {
@@ -5696,6 +5780,228 @@ function runAutomation(manual) {
   save();
   if (manual) { refresh(); toast(`🤖 Automatizimi përfundoi: <b>${locked}</b> detyrë(a) u bllokuan, <b>${reminders}</b> kujtues për sot, <b>${escalations}</b> eskaluarje`); }
 }
+
+// ---------------- Chat Boot: shënim → detyrë / inspektim ----------------
+/* Chat Boot është një hyrje e hollë mbi rrjedhat ekzistuese. Nuk përdor një
+   konfigurim të ri dhe nuk zëvendëson modulin e detyrave/inspektimeve: lexon
+   shënimin, zgjedh përgjegjësin/pajisjen kur është e mundur dhe pastaj thërret
+   të njëjtin Epror Automatik që përdor pjesa tjetër e sistemit. */
+const CHAT_BOOT = window.chatBootState || { draft: '', intent: 'auto', messages: [], pending: null, lastResult: null };
+window.chatBootState = CHAT_BOOT;
+
+function chatBootPlain(value) {
+  return String(value || '').toLocaleLowerCase('sq-AL').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+function chatBootPush(role, text) {
+  CHAT_BOOT.messages.push({ role, text: String(text || '') });
+  CHAT_BOOT.messages = CHAT_BOOT.messages.slice(-12);
+}
+function chatBootType(text) {
+  if (CHAT_BOOT.intent === 'task' || CHAT_BOOT.intent === 'inspection') return CHAT_BOOT.intent;
+  const n = chatBootPlain(text);
+  if (/(inspekt|inspektim)/.test(n)) return 'inspection';
+  if (/(detyr|pastro|dergo|dërgo|bli|rregullo|cakto|njofto|sill|merr përsipër)/.test(n)) return 'task';
+  if (/(kontroll|verifik|pajisj|makin|automjet|presion|rrjedh|frena|vaj)/.test(n)) return 'inspection';
+  return 'task';
+}
+function chatBootLines(text) {
+  return String(text || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+}
+function chatBootTitle(lines, type) {
+  let title = (lines[0] || (type === 'inspection' ? 'Inspektim i ri' : 'Detyrë e re')).trim();
+  title = title.replace(/^(?:krijo|shto|planifiko|bëj|bej)\s+(?:(?:një|nje)\s+)?(?:detyr(?:ë|e)|inspektim(?:in|e)?|kontroll(?:in|o)?)\s*[:\-]?\s*/i, '');
+  title = title.replace(/^(?:detyr(?:ë|e)|inspektim|kontroll)\s*[:\-]\s*/i, '');
+  return (title || lines[0] || (type === 'inspection' ? 'Inspektim i ri' : 'Detyrë e re')).slice(0, 120);
+}
+function chatBootDue(text, type) {
+  const n = chatBootPlain(text);
+  if (n.includes('pasneser')) return D(2);
+  if (n.includes('neser')) return D(1);
+  if (n.includes('sot')) return today();
+  const iso = n.match(/\b(20\d{2})[-./](\d{1,2})[-./](\d{1,2})\b/);
+  if (iso) return iso[1] + '-' + String(iso[2]).padStart(2, '0') + '-' + String(iso[3]).padStart(2, '0');
+  const local = n.match(/\b(\d{1,2})[./-](\d{1,2})(?:[./-](20\d{2}))?\b/);
+  if (local) {
+    const year = local[3] || String(new Date().getFullYear());
+    return year + '-' + String(local[2]).padStart(2, '0') + '-' + String(local[1]).padStart(2, '0');
+  }
+  const days = n.match(/(?:brenda|pas|per|për)\s+(\d+)\s+dit/);
+  if (days) return D(Number(days[1]));
+  return type === 'inspection' ? today() : D(2);
+}
+function chatBootOwner(text, type) {
+  const users = (S.users || []).filter(u => u && u.id && String(u.name || '').trim());
+  const n = chatBootPlain(text);
+  /* Një punonjës krijon shënim vetjak; koordinatorët/menaxherët dhe
+     inspektimet mund të delegojnë te emri që shkruhet në shënim. */
+  const canDelegate = type === 'inspection' || canCreateTask();
+  const named = canDelegate ? users.filter(u => {
+    const name = chatBootPlain(u.name);
+    return name.length > 1 && n.includes(name);
+  }).sort((a, b) => String(b.name).length - String(a.name).length) : [];
+  if (named[0]) return named[0];
+
+  const dept = canDelegate ? users.find(u => u.dept && n.includes(chatBootPlain(u.dept)) && u.role !== 'coordinator' && u.role !== 'admin') : null;
+  if (dept) return dept;
+
+  const current = me();
+  if (current && current.id && current.role !== 'coordinator' && current.role !== 'admin') {
+    if (type !== 'inspection' || current.tech || !users.some(u => u.tech)) return current;
+  }
+  if (type === 'inspection') {
+    const tech = users.find(u => u.tech);
+    if (tech) return tech;
+  }
+  const sameDept = users.find(u => u.dept && current && u.dept === current.dept && !['coordinator', 'admin'].includes(u.role));
+  return sameDept || users.find(u => !['coordinator', 'admin'].includes(u.role)) || current || users[0] || { id: currentUserId, name: 'Përdoruesi', dept: '' };
+}
+function chatBootEquipment(text) {
+  const n = chatBootPlain(text);
+  return (S.equipment || []).filter(e => {
+    const name = chatBootPlain(e.name), code = chatBootPlain(e.code);
+    return (name.length > 1 && n.includes(name)) || (code && n.includes(code));
+  }).sort((a, b) => Math.max(String(b.name || '').length, String(b.code || '').length) - Math.max(String(a.name || '').length, String(a.code || '').length));
+}
+function chatBootPriority(text) {
+  const n = chatBootPlain(text);
+  if (/(kritik|urgjent|menjehere|menjëherë|sot patjeter|sot patjetër)/.test(n)) return 'critical';
+  if (/(lart|lartë|shpejt|menjehere|menjëherë)/.test(n)) return 'high';
+  return 'normal';
+}
+function chatBootPlan(text) {
+  const n = chatBootPlain(text);
+  if (/(çdo dite|cdo dite|ditore|daily)/.test(n)) return 'daily';
+  if (/(çdo jave|cdo jave|javore|weekly)/.test(n)) return 'weekly';
+  if (/(çdo muaj|cdo muaj|mujore|monthly)/.test(n)) return 'monthly';
+  return 'one_off';
+}
+function chatBootParse(text, type) {
+  const lines = chatBootLines(text);
+  const owner = chatBootOwner(text, type);
+  const dueDate = chatBootDue(text, type);
+  const title = chatBootTitle(lines, type);
+  return {
+    raw: text, type, lines, title, dueDate, ownerId: owner.id,
+    ownerName: owner.name || 'Përdoruesi', dept: owner.dept || (me() || {}).dept || '',
+    priority: chatBootPriority(text), planType: chatBootPlan(text), equipmentId: null,
+    items: lines.map(x => ({ name: x.slice(0, 180), type: 'pass_fail' }))
+  };
+}
+function chatBootAccountability(kind, id) {
+  let report = null;
+  if (S.settings.supervisor.enabled && typeof window.runSupervisor === 'function') {
+    report = window.runSupervisor(true);
+  } else {
+    notifyCoords('chat_boot', 'Chat Boot u përdor pa Eprorin aktiv', 'U krijua një ' + (kind === 'task' ? 'detyrë' : 'inspektim') + ', por kërkesa automatike e llogarisë kërkon aktivizimin e Eprorit.');
+  }
+  const type = kind === 'task' ? 'chat_boot_task' : 'chat_boot_inspection';
+  const order = (S.sysorders || []).find(o => o.type === type && o.refId === id);
+  return { report, order };
+}
+function chatBootCommit(pending, equipmentId) {
+  if (pending.type === 'task') {
+    const t = {
+      id: uid(), title: pending.title, ownerId: pending.ownerId, createdBy: currentUserId,
+      dept: pending.dept, priority: pending.priority, planType: pending.planType,
+      dueDate: pending.dueDate, desc: pending.lines.slice(1).join('\n') || pending.raw,
+      note: pending.raw, status: 'open', progress: 0, locked: false, delayReason: null,
+      completedAt: null, updates: [], source: 'chat_boot', chatBootAt: new Date().toISOString()
+    };
+    S.tasks.push(t); save();
+    const account = chatBootAccountability('task', t.id);
+    const orderText = account.order
+      ? `Eprori automatik krijoi urdhrin “${account.order.title}” dhe njoftoi ${pending.ownerName}.`
+      : 'Detyra u ruajt, por Eprori automatik është i çaktivizuar — aktivizoje te Konfigurimi për kërkesën e llogarisë.';
+    chatBootPush('bot', `U krijua detyra “${t.title}” për ${pending.ownerName}, me afat ${fmtDate(t.dueDate)}. ${orderText}`);
+    CHAT_BOOT.lastResult = { warn: !account.order, text: account.order ? 'Urdhri i llogarisë u krijua automatikisht dhe shkoi te përgjegjësi.' : 'Detyra u ruajt pa urdhër automatik sepse Eprori është i çaktivizuar.', kind: 'task', id: t.id };
+    CHAT_BOOT.pending = null; refresh(); return;
+  }
+
+  const eq = S.equipment.find(e => e.id === equipmentId);
+  if (!eq) {
+    CHAT_BOOT.lastResult = { warn: true, text: 'Zgjidhni një pajisje para se të krijohet inspektimi.' };
+    renderView(); return;
+  }
+  const i = {
+    id: uid(), equipmentId: eq.id, templateId: null, inspectorId: pending.ownerId,
+    scheduledAt: pending.dueDate, performedAt: null, status: 'scheduled', overall: null, results: [],
+    items: pending.items, title: pending.title, note: pending.raw, createdBy: currentUserId,
+    source: 'chat_boot', chatBootAt: new Date().toISOString()
+  };
+  S.inspections.push(i); save();
+  const account = chatBootAccountability('inspection', i.id);
+  const orderText = account.order
+    ? `Eprori automatik krijoi urdhrin “${account.order.title}” dhe njoftoi ${pending.ownerName}.`
+    : 'Inspektimi u ruajt, por Eprori automatik është i çaktivizuar — aktivizoje te Konfigurimi për kërkesën e llogarisë.';
+  chatBootPush('bot', `U krijua inspektimi për ${eq.name}, me ${pending.items.length} zëra dhe afat ${fmtDate(i.scheduledAt)}. ${orderText}`);
+  CHAT_BOOT.lastResult = { warn: !account.order, text: account.order ? 'Urdhri i llogarisë u krijua automatikisht dhe shkoi te përgjegjësi.' : 'Inspektimi u ruajt pa urdhër automatik sepse Eprori është i çaktivizuar.', kind: 'inspection', id: i.id };
+  CHAT_BOOT.pending = null; refresh();
+}
+window.chatBootSend = function () {
+  const el = $('#boot-note');
+  const body = String(el ? el.value : CHAT_BOOT.draft).trim();
+  if (body.length < 2) return toast('Shkruaj të paktën një shënim të shkurtër');
+  CHAT_BOOT.draft = '';
+  CHAT_BOOT.lastResult = null;
+  chatBootPush('user', body);
+  const type = chatBootType(body);
+  const pending = chatBootParse(body, type);
+  CHAT_BOOT.intent = 'auto';
+  if (type === 'inspection') {
+    const matches = chatBootEquipment(body);
+    if (matches.length === 1) return chatBootCommit(pending, matches[0].id);
+    if (!matches.length && (S.equipment || []).length === 1) return chatBootCommit(pending, S.equipment[0].id);
+    CHAT_BOOT.pending = pending;
+    chatBootPush('bot', matches.length > 1
+      ? 'E kuptova si inspektim. Për cilën pajisje ta regjistroj? Zgjidh një pajisje më poshtë.'
+      : (S.equipment || []).length ? 'E kuptova si inspektim, por nuk gjeta pajisjen në shënim. Zgjidh pajisjen dhe do ta krijoj pa të kërkuar fusha të tjera.'
+        : 'E kuptova si inspektim. Së pari shto pajisjen te Pajisjet; shënimi u mbajt këtu dhe do të vazhdojë sapo të kesh një pajisje.');
+    renderView(); return;
+  }
+  chatBootCommit(pending);
+};
+window.chatBootConfirmInspection = function () {
+  if (!CHAT_BOOT.pending || CHAT_BOOT.pending.type !== 'inspection') return;
+  const eq = $('#boot-equipment');
+  if (!eq || !eq.value) return toast('Zgjidhni pajisjen që do të inspektohet');
+  chatBootCommit(CHAT_BOOT.pending, eq.value);
+};
+window.chatBootSetIntent = function (intent) { CHAT_BOOT.intent = intent; renderView(); };
+window.chatBootExample = function (type) {
+  CHAT_BOOT.intent = 'auto';
+  CHAT_BOOT.draft = type === 'task'
+    ? 'Pastro vendin e punës dhe më njofto kur të përfundosh.'
+    : 'Inspekto pajisjen: kontrollo presionin, rrjedhjet dhe frenat.';
+  renderView();
+  setTimeout(() => { const el = $('#boot-note'); if (el) { el.focus(); el.selectionStart = el.value.length; } }, 0);
+};
+window.chatBootReset = function () { CHAT_BOOT.draft = ''; CHAT_BOOT.intent = 'auto'; CHAT_BOOT.messages = []; CHAT_BOOT.pending = null; CHAT_BOOT.lastResult = null; renderView(); };
+window.renderChatBoot = function () {
+  const intro = { role: 'bot', text: `Përshëndetje ${me().name || 'aty'}. Shkruaj një shënim siç do t'ia dërgoje puntorit. Unë do ta kuptoj nëse është detyrë apo inspektim, do të gjej përgjegjësin/pajisjen kur mundem dhe do t'i kërkoj llogari automatikisht.` };
+  const msgs = [intro].concat(CHAT_BOOT.messages.slice(-8));
+  const bubbles = msgs.map(m => `<div class="boot-bubble ${m.role === 'user' ? 'user' : 'bot'}">${esc(m.text).replace(/\n/g, '<br>')}</div>`).join('');
+  const pending = CHAT_BOOT.pending;
+  const options = (S.equipment || []).map(e => `<option value="${esc(e.id)}" ${pending && pending.equipmentId === e.id ? 'selected' : ''}>${esc(e.name)} — ${esc(e.code)}</option>`).join('');
+  const pendingBox = pending ? `<div class="boot-result warn">
+    <b>Edhe një zgjedhje e vogël:</b> ${pending.type === 'inspection' ? 'zgjidh pajisjen e inspektimit.' : 'plotësimi vazhdon.'}
+    ${pending.type === 'inspection' && options ? `<div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap"><select id="boot-equipment" style="flex:1;min-width:220px"><option value="">Zgjidh pajisjen…</option>${options}</select><button class="btn primary sm" onclick="chatBootConfirmInspection()">Krijo inspektimin</button></div>` : ''}
+    ${pending.type === 'inspection' && !options ? '<br><button class="btn ghost sm" style="margin-top:8px" onclick="navigate(\'equipment\')">Shko te Pajisjet</button>' : ''}
+  </div>` : '';
+  const result = CHAT_BOOT.lastResult ? `<div class="boot-result ${CHAT_BOOT.lastResult.warn ? 'warn' : ''}">${esc(CHAT_BOOT.lastResult.text)}
+    ${CHAT_BOOT.lastResult.kind === 'task' ? '<br><button class="btn ghost sm" style="margin-top:7px" onclick="navigate(\'tasks\')">Shiko detyrën</button> <button class="btn ghost sm" style="margin-top:7px" onclick="navigate(\'boss\')">Shiko urdhrin</button>' : ''}
+    ${CHAT_BOOT.lastResult.kind === 'inspection' ? '<br><button class="btn ghost sm" style="margin-top:7px" onclick="navigate(\'equipment\')">Shiko inspektimet</button> <button class="btn ghost sm" style="margin-top:7px" onclick="navigate(\'boss\')">Shiko urdhrin</button>' : ''}
+  </div>` : '';
+  return `<div class="boot-page">
+    <div class="boot-hero"><div class="boot-avatar">🤖</div><div><h2>Chat Boot</h2><p>Një shënim i zakonshëm mjafton. Nuk ke nevojë të plotësosh formular për detyrë ose inspektim.</p></div></div>
+    <div class="panel boot-chat"><div class="boot-thread">${bubbles}</div>${pendingBox}${result}
+      <div class="boot-compose"><textarea id="boot-note" placeholder="p.sh. Pastro magazinën deri nesër dhe më njofto…" oninput="chatBootState.draft=this.value" onkeydown="if((event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();chatBootSend()}">${esc(CHAT_BOOT.draft)}</textarea>
+        <div class="boot-compose-row"><span class="boot-hint">Auto: detyrë ose inspektim · Afati dhe përgjegjësi kuptohen nga shënimi · Ctrl/Cmd + Enter për dërgim</span><button class="btn primary" onclick="chatBootSend()">Dërgo shënimin</button></div>
+        <div class="boot-shortcuts"><button class="btn ghost sm" onclick="chatBootExample('task')">📝 Shembull detyre</button><button class="btn ghost sm" onclick="chatBootExample('inspection')">🔎 Shembull inspektimi</button><button class="btn gray sm" onclick="chatBootReset()">Pastro bisedën</button></div>
+      </div>
+    </div>
+    <div class="boot-flow"><div class="panel"><h3>1 · Shkruaj</h3><p>Si një mesazh i zakonshëm, pa fushat e konfigurimit.</p></div><div class="panel"><h3>2 · Sistemi e regjistron</h3><p>Detyra ose inspektimi ruhet me afat, përgjegjës dhe gjurmë të burimit.</p></div><div class="panel"><h3>3 · Eprori kërkon llogari</h3><p>Urdhri krijohet menjëherë dhe njoftimi shkon te përgjegjësi.</p></div></div>
+  </div>`;
+};
 
 // ---------------- Init ----------------
 $('#bell-icon').innerHTML = icon('bell', 20);
