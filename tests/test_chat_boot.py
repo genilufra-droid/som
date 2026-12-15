@@ -23,6 +23,12 @@ class ChatBootFrontendAuditTest(unittest.TestCase):
         self.assertIn("window.runSupervisor(true)", self.html)
         self.assertIn("notifyCoords('chat_boot'", self.html)
 
+    def test_supervisor_runs_without_opening_the_supervisor_view(self):
+        self.assertIn("function runSupervisorBackground(refreshAfter)", self.html)
+        self.assertIn("runSupervisorBackground(false);", self.html)
+        self.assertIn("document.addEventListener('visibilitychange'", self.html)
+        self.assertIn("window.runSupervisorBackground(true)", self.html)
+
     def test_inspection_only_asks_for_the_missing_equipment(self):
         self.assertIn("chatBootConfirmInspection", self.html)
         self.assertIn("Së pari shto pajisjen te Pajisjet", self.html)
