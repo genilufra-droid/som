@@ -191,6 +191,11 @@
   .boot-shortcuts .btn { font-size:12px; }
   .boot-result { margin:0 20px 12px; padding:10px 12px; border-radius:9px; background:#e9f8ef; border:1px solid #bfe9ce; color:#17683f; font-size:12.5px; line-height:1.45; }
   .boot-result.warn { background:#fff8e8; border-color:#f4d28c; color:#805b10; }
+  .boot-preview { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px 14px; margin:9px 0 11px; }
+  .boot-preview .pv { min-width:0; }
+  .boot-preview .pv-label { display:block; color:#8a6b25; font-size:10px; text-transform:uppercase; letter-spacing:.04em; font-weight:800; }
+  .boot-preview .pv-value { display:block; color:#4d3a10; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  @media (max-width:700px) { .boot-preview { grid-template-columns:1fr; } }
   .boot-flow { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-top:14px; }
   .boot-flow .panel { margin:0; padding:14px; border-top:3px solid #dbe4fb; }
   .boot-flow h3 { font-size:13px; margin-bottom:5px; }
@@ -5786,7 +5791,7 @@ function runAutomation(manual) {
    konfigurim të ri dhe nuk zëvendëson modulin e detyrave/inspektimeve: lexon
    shënimin, zgjedh përgjegjësin/pajisjen kur është e mundur dhe pastaj thërret
    të njëjtin Epror Automatik që përdor pjesa tjetër e sistemit. */
-const CHAT_BOOT = window.chatBootState || { draft: '', intent: 'auto', messages: [], pending: null, lastResult: null };
+const CHAT_BOOT = window.chatBootState || { draft: '', intent: 'auto', messages: [], pending: null, lastResult: null, busy: false };
 window.chatBootState = CHAT_BOOT;
 
 function chatBootPlain(value) {
@@ -5829,6 +5834,16 @@ function chatBootDue(text, type) {
   if (days) return D(Number(days[1]));
   return type === 'inspection' ? today() : D(2);
 }
+function chatBootLoad(userId) {
+  const openTasks = (S.tasks || []).filter(t => t.ownerId === userId && !['completed', 'cancelled'].includes(t.status));
+  const lateTasks = openTasks.filter(isOverdue).length;
+  const openOrders = (S.sysorders || []).filter(o => o.userId === userId && o.status !== 'done').length;
+  const openInspections = (S.inspections || []).filter(i => i.inspectorId === userId && i.status === 'scheduled').length;
+  return openTasks.length * 2 + lateTasks * 3 + openOrders * 2 + openInspections;
+}
+function chatBootBest(candidates) {
+  return (candidates || []).slice().sort((a, b) => chatBootLoad(a.id) - chatBootLoad(b.id) || String(a.name).localeCompare(String(b.name), 'sq'))[0] || null;
+}
 function chatBootOwner(text, type) {
   const users = (S.users || []).filter(u => u && u.id && String(u.name || '').trim());
   const n = chatBootPlain(text);
@@ -5841,7 +5856,8 @@ function chatBootOwner(text, type) {
   }).sort((a, b) => String(b.name).length - String(a.name).length) : [];
   if (named[0]) return named[0];
 
-  const dept = canDelegate ? users.find(u => u.dept && n.includes(chatBootPlain(u.dept)) && u.role !== 'coordinator' && u.role !== 'admin') : null;
+  const deptUsers = canDelegate ? users.filter(u => u.dept && n.includes(chatBootPlain(u.dept)) && u.role !== 'coordinator' && u.role !== 'admin') : [];
+  const dept = chatBootBest(deptUsers);
   if (dept) return dept;
 
   const current = me();
@@ -5849,11 +5865,12 @@ function chatBootOwner(text, type) {
     if (type !== 'inspection' || current.tech || !users.some(u => u.tech)) return current;
   }
   if (type === 'inspection') {
-    const tech = users.find(u => u.tech);
+    const tech = chatBootBest(users.filter(u => u.tech));
     if (tech) return tech;
   }
-  const sameDept = users.find(u => u.dept && current && u.dept === current.dept && !['coordinator', 'admin'].includes(u.role));
-  return sameDept || users.find(u => !['coordinator', 'admin'].includes(u.role)) || current || users[0] || { id: currentUserId, name: 'Përdoruesi', dept: '' };
+  const sameDept = chatBootBest(users.filter(u => u.dept && current && u.dept === current.dept && !['coordinator', 'admin'].includes(u.role)));
+  const available = chatBootBest(users.filter(u => !['coordinator', 'admin'].includes(u.role)));
+  return sameDept || available || current || users[0] || { id: currentUserId, name: 'Përdoruesi', dept: '' };
 }
 function chatBootEquipment(text) {
   const n = chatBootPlain(text);
@@ -5881,13 +5898,13 @@ function chatBootParse(text, type) {
   const dueDate = chatBootDue(text, type);
   const title = chatBootTitle(lines, type);
   return {
-    raw: text, type, lines, title, dueDate, ownerId: owner.id,
+    raw: text, type, lines, title, dueDate, requestId: uid(), ownerId: owner.id,
     ownerName: owner.name || 'Përdoruesi', dept: owner.dept || (me() || {}).dept || '',
     priority: chatBootPriority(text), planType: chatBootPlan(text), equipmentId: null,
     items: lines.map(x => ({ name: x.slice(0, 180), type: 'pass_fail' }))
   };
 }
-function chatBootAccountability(kind, id) {
+function chatBootAccountability(kind, id, requestId) {
   let report = null;
   if (S.settings.supervisor.enabled && typeof window.runSupervisor === 'function') {
     report = window.runSupervisor(true);
@@ -5896,75 +5913,177 @@ function chatBootAccountability(kind, id) {
   }
   const type = kind === 'task' ? 'chat_boot_task' : 'chat_boot_inspection';
   const order = (S.sysorders || []).find(o => o.type === type && o.refId === id);
+  if (order && requestId) {
+    order.sourceRequestId = requestId;
+    order.localFallback = true;
+    (S.notifications || []).filter(n => n.type === 'sys_order' && n.userId === order.userId && n.body === order.detail)
+      .forEach(n => { n.sourceRequestId = requestId; n.localFallback = true; });
+    save();
+  }
   return { report, order };
 }
-function chatBootCommit(pending, equipmentId) {
-  if (pending.type === 'task') {
-    const t = {
-      id: uid(), title: pending.title, ownerId: pending.ownerId, createdBy: currentUserId,
-      dept: pending.dept, priority: pending.priority, planType: pending.planType,
-      dueDate: pending.dueDate, desc: pending.lines.slice(1).join('\n') || pending.raw,
-      note: pending.raw, status: 'open', progress: 0, locked: false, delayReason: null,
-      completedAt: null, updates: [], source: 'chat_boot', chatBootAt: new Date().toISOString()
-    };
-    S.tasks.push(t); save();
-    const account = chatBootAccountability('task', t.id);
-    const orderText = account.order
-      ? `Eprori automatik krijoi urdhrin “${account.order.title}” dhe njoftoi ${pending.ownerName}.`
-      : 'Detyra u ruajt, por Eprori automatik është i çaktivizuar — aktivizoje te Konfigurimi për kërkesën e llogarisë.';
-    chatBootPush('bot', `U krijua detyra “${t.title}” për ${pending.ownerName}, me afat ${fmtDate(t.dueDate)}. ${orderText}`);
-    CHAT_BOOT.lastResult = { warn: !account.order, text: account.order ? 'Urdhri i llogarisë u krijua automatikisht dhe shkoi te përgjegjësi.' : 'Detyra u ruajt pa urdhër automatik sepse Eprori është i çaktivizuar.', kind: 'task', id: t.id };
-    CHAT_BOOT.pending = null; refresh(); return;
-  }
-
+function chatBootOrderFields(pending, record, eq) {
+  const task = pending.type === 'task';
+  return {
+    type: task ? 'chat_boot_task' : 'chat_boot_inspection',
+    userId: pending.ownerId, sourceRequestId: pending.requestId,
+    title: task ? `Kërkohet llogari për detyrën: "${record.title}"` : `Kërkohet llogari për inspektimin: ${eq?.name || 'pajisja'}`,
+    detail: task
+      ? `Detyra u krijua nga Chat Boot. Merre përsipër, përditëso progresin dhe mbylle deri më ${fmtDate(record.dueDate)}.`
+      : `Inspektimi u krijua nga Chat Boot. Kryeje dhe dorëzo çdo zë kontrolli deri më ${fmtDate(record.scheduledAt)}.`,
+    sev: task && ['critical', 'high'].includes(record.priority) ? 'high' : 'normal',
+    dueAt: task ? record.dueDate : record.scheduledAt
+  };
+}
+function chatBootRecord(pending, equipmentId, id) {
+  if (pending.type === 'task') return {
+    id: id || uid(), title: pending.title, ownerId: pending.ownerId, createdBy: currentUserId,
+    dept: pending.dept, priority: pending.priority, planType: pending.planType,
+    dueDate: pending.dueDate, desc: pending.lines.slice(1).join('\n') || pending.raw,
+    note: pending.raw, sourceText: pending.raw, sourceRequestId: pending.requestId, status: 'open', progress: 0, locked: false,
+    delayReason: null, completedAt: null, updates: [], source: 'chat_boot', chatBootAt: new Date().toISOString()
+  };
   const eq = S.equipment.find(e => e.id === equipmentId);
-  if (!eq) {
+  return {
+    id: id || uid(), equipmentId: eq.id, templateId: null, inspectorId: pending.ownerId,
+    scheduledAt: pending.dueDate, performedAt: null, status: 'scheduled', overall: null, results: [],
+    items: pending.items, title: pending.title, note: pending.raw, sourceText: pending.raw, sourceRequestId: pending.requestId,
+    createdBy: currentUserId, source: 'chat_boot', chatBootAt: new Date().toISOString()
+  };
+}
+function chatBootPayload(pending, equipmentId) {
+  const task = pending.type === 'task';
+  return {
+    request_id: pending.requestId,
+    title: pending.title,
+    description: pending.lines.slice(1).join('\n') || pending.raw,
+    source_text: pending.raw,
+    owner_id: pending.ownerId,
+    dept: pending.dept,
+    priority: pending.priority,
+    plan_type: pending.planType,
+    due_date: pending.dueDate,
+    equipment_id: task ? null : equipmentId,
+    inspector_id: task ? null : pending.ownerId,
+    items: task ? [] : pending.items
+  };
+}
+async function chatBootCloudCreate(pending, equipmentId) {
+  const link = window.SOMLink;
+  /* Pa sesion/configurim ose pa rrjet, kjo është rrjedha lokale e përkohshme.
+     Kur cloud-i përgjigjet me gabim, mos krijo një kopje lokale të pasigurt:
+     çelësi i idempotencës lejon riprovim të sigurt. */
+  if (!link || !link.chatBootKrijo || !link.online || !link.online()) return null;
+  const remote = await link.chatBootKrijo(pending.type, chatBootPayload(pending, equipmentId));
+  if (!remote || !remote.object_id) throw new Error('RPC-ja nuk ktheu ID-në e objektit');
+  return remote;
+}
+function chatBootCommitMirror(pending, record, order, remote) {
+  if (remote && remote.order_id) {
+    S.sysorders.unshift(Object.assign({
+      id: remote.order_id, refId: record.id, sourceRequestId: pending.requestId, status: 'new', escalated: false, level: 1,
+      createdAt: new Date().toISOString(), doneAt: null
+    }, order));
+  }
+  if (remote && remote.notification_id) {
+    S.notifications.unshift({
+      id: remote.notification_id, userId: pending.ownerId, type: 'sys_order',
+      title: '📌 Urdhër nga sistemi: kërkohet llogari', body: order.detail,
+      read: false, at: new Date().toISOString(), sourceRequestId: pending.requestId
+    });
+  }
+}
+async function chatBootCommit(pending, equipmentId) {
+  if (!pending || CHAT_BOOT.busy) return;
+  const eq = pending.type === 'inspection' ? S.equipment.find(e => e.id === equipmentId) : null;
+  if (pending.type === 'inspection' && !eq) {
     CHAT_BOOT.lastResult = { warn: true, text: 'Zgjidhni një pajisje para se të krijohet inspektimi.' };
     renderView(); return;
   }
-  const i = {
-    id: uid(), equipmentId: eq.id, templateId: null, inspectorId: pending.ownerId,
-    scheduledAt: pending.dueDate, performedAt: null, status: 'scheduled', overall: null, results: [],
-    items: pending.items, title: pending.title, note: pending.raw, createdBy: currentUserId,
-    source: 'chat_boot', chatBootAt: new Date().toISOString()
+  CHAT_BOOT.busy = true; CHAT_BOOT.lastResult = null; renderView();
+  let remote = null;
+  try {
+    remote = await chatBootCloudCreate(pending, equipmentId);
+  } catch (e) {
+    /* 4xx/5xx ose timeout: asnjë fallback i verbër. Mbajmë preview-n dhe
+       lejojmë riprovim me të njëjtin requestId, pa rrezik dublikimi. */
+    CHAT_BOOT.busy = false;
+    CHAT_BOOT.lastResult = { warn: true, text: 'Cloud-i nuk e konfirmoi ruajtjen. Shënimi nuk u dublikua — provo përsëri.' };
+    chatBootPush('bot', 'Nuk mora konfirmim nga cloud-i. Për të shmangur dublikimet, shënimi mbeti në pritje; provo përsëri kur lidhja të jetë stabile.');
+    console.warn('[SOM] Chat Boot RPC:', e.message);
+    renderView();
+    return;
+  }
+
+  const record = chatBootRecord(pending, equipmentId, remote && remote.object_id);
+  const eqForOrder = pending.type === 'inspection' ? eq : null;
+  const order = chatBootOrderFields(pending, record, eqForOrder);
+  let account = { order: null };
+  if (pending.type === 'task') S.tasks.push(record); else S.inspections.push(record);
+  if (remote) {
+    chatBootCommitMirror(pending, record, order, remote);
+  } else {
+    account = chatBootAccountability(pending.type, record.id, pending.requestId);
+  }
+  save();
+  const orderText = remote
+    ? 'U krijua në mënyrë atomike në Supabase: urdhri dhe njoftimi janë ruajtur bashkë.'
+    : account.order
+      ? `Eprori automatik krijoi urdhrin “${account.order.title}” dhe njoftoi ${pending.ownerName}.`
+      : 'U ruajt lokalisht përkohësisht; urdhri do të krijohet gjatë sinkronizimit.';
+  const fallbackText = remote ? '' : ' Cloud-i mungoi përkohësisht; sapo të rikthehet, kërkesa do të riprovohet me të njëjtin çelës.';
+  chatBootPush('bot', pending.type === 'task'
+    ? `U krijua detyra “${record.title}” për ${pending.ownerName}, me afat ${fmtDate(record.dueDate)}. ${orderText}${fallbackText}`
+    : `U krijua inspektimi për ${eq.name}, me ${record.items.length} zëra dhe afat ${fmtDate(record.scheduledAt)}. ${orderText}${fallbackText}`);
+  CHAT_BOOT.lastResult = {
+    warn: !remote && !account.order,
+    text: remote ? 'U ruajt në një transaction të vetëm: objekt, urdhër dhe njoftim.' : (account.order ? 'Urdhri i llogarisë u krijua dhe shkoi te përgjegjësi.' : 'U ruajt lokalisht; sinkronizimi do ta përfundojë urdhrin.'),
+    kind: pending.type, id: record.id
   };
-  S.inspections.push(i); save();
-  const account = chatBootAccountability('inspection', i.id);
-  const orderText = account.order
-    ? `Eprori automatik krijoi urdhrin “${account.order.title}” dhe njoftoi ${pending.ownerName}.`
-    : 'Inspektimi u ruajt, por Eprori automatik është i çaktivizuar — aktivizoje te Konfigurimi për kërkesën e llogarisë.';
-  chatBootPush('bot', `U krijua inspektimi për ${eq.name}, me ${pending.items.length} zëra dhe afat ${fmtDate(i.scheduledAt)}. ${orderText}`);
-  CHAT_BOOT.lastResult = { warn: !account.order, text: account.order ? 'Urdhri i llogarisë u krijua automatikisht dhe shkoi te përgjegjësi.' : 'Inspektimi u ruajt pa urdhër automatik sepse Eprori është i çaktivizuar.', kind: 'inspection', id: i.id };
-  CHAT_BOOT.pending = null; refresh();
+  CHAT_BOOT.busy = false; CHAT_BOOT.pending = null; refresh();
 }
 window.chatBootSend = function () {
+  if (CHAT_BOOT.busy) return toast('Po ruhet shënimi — prisni pak');
+  if (CHAT_BOOT.pending) return toast('Konfirmo shënimin aktual ose pastro bisedën');
   const el = $('#boot-note');
   const body = String(el ? el.value : CHAT_BOOT.draft).trim();
   if (body.length < 2) return toast('Shkruaj të paktën një shënim të shkurtër');
-  CHAT_BOOT.draft = '';
-  CHAT_BOOT.lastResult = null;
+  CHAT_BOOT.draft = ''; CHAT_BOOT.lastResult = null;
   chatBootPush('user', body);
   const type = chatBootType(body);
   const pending = chatBootParse(body, type);
   CHAT_BOOT.intent = 'auto';
   if (type === 'inspection') {
     const matches = chatBootEquipment(body);
-    if (matches.length === 1) return chatBootCommit(pending, matches[0].id);
-    if (!matches.length && (S.equipment || []).length === 1) return chatBootCommit(pending, S.equipment[0].id);
+    if (matches.length === 1) pending.equipmentId = matches[0].id;
+    else if (!matches.length && (S.equipment || []).length === 1) pending.equipmentId = S.equipment[0].id;
     CHAT_BOOT.pending = pending;
-    chatBootPush('bot', matches.length > 1
-      ? 'E kuptova si inspektim. Për cilën pajisje ta regjistroj? Zgjidh një pajisje më poshtë.'
-      : (S.equipment || []).length ? 'E kuptova si inspektim, por nuk gjeta pajisjen në shënim. Zgjidh pajisjen dhe do ta krijoj pa të kërkuar fusha të tjera.'
-        : 'E kuptova si inspektim. Së pari shto pajisjen te Pajisjet; shënimi u mbajt këtu dhe do të vazhdojë sapo të kesh një pajisje.');
+    chatBootPush('bot', pending.equipmentId
+      ? 'E kuptova si inspektim. Kontrollo përmbledhjen dhe konfirmo krijimin.'
+      : (S.equipment || []).length ? 'E kuptova si inspektim. Zgjidh pajisjen dhe kontrollo përmbledhjen.'
+        : 'E kuptova si inspektim. Së pari shto pajisjen te Pajisjet; shënimi u mbajt këtu.');
     renderView(); return;
   }
-  chatBootCommit(pending);
+  CHAT_BOOT.pending = pending;
+  chatBootPush('bot', 'E përgatita detyrën. Kontrollo përgjegjësin, afatin dhe prioritetin, pastaj konfirmo krijimin.');
+  renderView();
 };
-window.chatBootConfirmInspection = function () {
+window.chatBootConfirm = function () {
+  const pending = CHAT_BOOT.pending;
+  if (!pending || CHAT_BOOT.busy) return;
+  let equipmentId = pending.equipmentId;
+  if (pending.type === 'inspection') {
+    const eq = $('#boot-equipment');
+    if (eq && eq.value) equipmentId = eq.value;
+    if (!equipmentId) return toast('Zgjidhni pajisjen që do të inspektohet');
+  }
+  chatBootCommit(pending, equipmentId);
+};
+window.chatBootConfirmInspection = window.chatBootConfirm;
+window.chatBootEquipmentChoice = function (equipmentId) {
   if (!CHAT_BOOT.pending || CHAT_BOOT.pending.type !== 'inspection') return;
-  const eq = $('#boot-equipment');
-  if (!eq || !eq.value) return toast('Zgjidhni pajisjen që do të inspektohet');
-  chatBootCommit(CHAT_BOOT.pending, eq.value);
+  CHAT_BOOT.pending.equipmentId = equipmentId || null;
+  renderView();
 };
 window.chatBootSetIntent = function (intent) { CHAT_BOOT.intent = intent; renderView(); };
 window.chatBootExample = function (type) {
@@ -5975,17 +6094,30 @@ window.chatBootExample = function (type) {
   renderView();
   setTimeout(() => { const el = $('#boot-note'); if (el) { el.focus(); el.selectionStart = el.value.length; } }, 0);
 };
-window.chatBootReset = function () { CHAT_BOOT.draft = ''; CHAT_BOOT.intent = 'auto'; CHAT_BOOT.messages = []; CHAT_BOOT.pending = null; CHAT_BOOT.lastResult = null; renderView(); };
+window.chatBootReset = function () {
+  if (CHAT_BOOT.busy) return toast('Po ruhet shënimi — prisni pak');
+  CHAT_BOOT.draft = ''; CHAT_BOOT.intent = 'auto'; CHAT_BOOT.messages = []; CHAT_BOOT.pending = null; CHAT_BOOT.lastResult = null; CHAT_BOOT.busy = false; renderView();
+};
 window.renderChatBoot = function () {
   const intro = { role: 'bot', text: `Përshëndetje ${me().name || 'aty'}. Shkruaj një shënim siç do t'ia dërgoje puntorit. Unë do ta kuptoj nëse është detyrë apo inspektim, do të gjej përgjegjësin/pajisjen kur mundem dhe do t'i kërkoj llogari automatikisht.` };
   const msgs = [intro].concat(CHAT_BOOT.messages.slice(-8));
   const bubbles = msgs.map(m => `<div class="boot-bubble ${m.role === 'user' ? 'user' : 'bot'}">${esc(m.text).replace(/\n/g, '<br>')}</div>`).join('');
   const pending = CHAT_BOOT.pending;
   const options = (S.equipment || []).map(e => `<option value="${esc(e.id)}" ${pending && pending.equipmentId === e.id ? 'selected' : ''}>${esc(e.name)} — ${esc(e.code)}</option>`).join('');
+  const pendingEq = pending && pending.type === 'inspection' ? S.equipment.find(e => e.id === pending.equipmentId) : null;
   const pendingBox = pending ? `<div class="boot-result warn">
-    <b>Edhe një zgjedhje e vogël:</b> ${pending.type === 'inspection' ? 'zgjidh pajisjen e inspektimit.' : 'plotësimi vazhdon.'}
-    ${pending.type === 'inspection' && options ? `<div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap"><select id="boot-equipment" style="flex:1;min-width:220px"><option value="">Zgjidh pajisjen…</option>${options}</select><button class="btn primary sm" onclick="chatBootConfirmInspection()">Krijo inspektimin</button></div>` : ''}
-    ${pending.type === 'inspection' && !options ? '<br><button class="btn ghost sm" style="margin-top:8px" onclick="navigate(\'equipment\')">Shko te Pajisjet</button>' : ''}
+    <b>${CHAT_BOOT.busy ? 'Po ruhet…' : 'Kontrollo para krijimit'}</b>
+    <div class="boot-preview">
+      <div class="pv"><span class="pv-label">Lloji</span><span class="pv-value">${pending.type === 'task' ? 'Detyrë' : 'Inspektim'}</span></div>
+      <div class="pv"><span class="pv-label">Titulli</span><span class="pv-value">${esc(pending.title)}</span></div>
+      <div class="pv"><span class="pv-label">Përgjegjësi</span><span class="pv-value">${esc(pending.ownerName)}</span></div>
+      <div class="pv"><span class="pv-label">Afati</span><span class="pv-value">${fmtDate(pending.dueDate)}</span></div>
+      <div class="pv"><span class="pv-label">Prioriteti</span><span class="pv-value">${esc(pending.priority)}</span></div>
+      ${pending.type === 'inspection' ? `<div class="pv"><span class="pv-label">Pajisja</span><span class="pv-value">${pendingEq ? esc(pendingEq.name) : 'Zgjidhe më poshtë'}</span></div>` : ''}
+    </div>
+    ${pending.type === 'inspection' && options ? `<div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap"><select id="boot-equipment" onchange="chatBootEquipmentChoice(this.value)" ${CHAT_BOOT.busy ? 'disabled' : ''} style="flex:1;min-width:220px"><option value="">Zgjidh pajisjen…</option>${options}</select></div>` : ''}
+    ${pending.type === 'inspection' && !options ? '<div style="margin-top:5px">Së pari shto një pajisje te regjistri.</div><button class="btn ghost sm" style="margin-top:8px" onclick="navigate(\'equipment\')">Shko te Pajisjet</button>' : ''}
+    <div style="margin-top:10px"><button class="btn primary sm" onclick="chatBootConfirmInspection()" ${pending.type === 'inspection' && !pendingEq ? 'disabled' : ''} ${CHAT_BOOT.busy ? 'disabled' : ''}>${pending.type === 'task' ? 'Konfirmo dhe krijo detyrën' : 'Konfirmo dhe krijo inspektimin'}</button></div>
   </div>` : '';
   const result = CHAT_BOOT.lastResult ? `<div class="boot-result ${CHAT_BOOT.lastResult.warn ? 'warn' : ''}">${esc(CHAT_BOOT.lastResult.text)}
     ${CHAT_BOOT.lastResult.kind === 'task' ? '<br><button class="btn ghost sm" style="margin-top:7px" onclick="navigate(\'tasks\')">Shiko detyrën</button> <button class="btn ghost sm" style="margin-top:7px" onclick="navigate(\'boss\')">Shiko urdhrin</button>' : ''}
@@ -5995,7 +6127,7 @@ window.renderChatBoot = function () {
     <div class="boot-hero"><div class="boot-avatar">🤖</div><div><h2>Chat Boot</h2><p>Një shënim i zakonshëm mjafton. Nuk ke nevojë të plotësosh formular për detyrë ose inspektim.</p></div></div>
     <div class="panel boot-chat"><div class="boot-thread">${bubbles}</div>${pendingBox}${result}
       <div class="boot-compose"><textarea id="boot-note" placeholder="p.sh. Pastro magazinën deri nesër dhe më njofto…" oninput="chatBootState.draft=this.value" onkeydown="if((event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();chatBootSend()}">${esc(CHAT_BOOT.draft)}</textarea>
-        <div class="boot-compose-row"><span class="boot-hint">Auto: detyrë ose inspektim · Afati dhe përgjegjësi kuptohen nga shënimi · Ctrl/Cmd + Enter për dërgim</span><button class="btn primary" onclick="chatBootSend()">Dërgo shënimin</button></div>
+        <div class="boot-compose-row"><span class="boot-hint">Auto: detyrë ose inspektim · Afati dhe përgjegjësi kuptohen nga shënimi · Ctrl/Cmd + Enter për dërgim</span><button class="btn primary" onclick="chatBootSend()" ${CHAT_BOOT.busy || CHAT_BOOT.pending ? 'disabled' : ''}>Dërgo shënimin</button></div>
         <div class="boot-shortcuts"><button class="btn ghost sm" onclick="chatBootExample('task')">📝 Shembull detyre</button><button class="btn ghost sm" onclick="chatBootExample('inspection')">🔎 Shembull inspektimi</button><button class="btn gray sm" onclick="chatBootReset()">Pastro bisedën</button></div>
       </div>
     </div>
@@ -6092,14 +6224,14 @@ navigate('dashboard');
       id: r.id, title: r.title, desc: r.description || '', ownerId: r.owner_id, createdBy: r.created_by,
       dept: r.dept || '', priority: r.priority || 'normal', status: r.status || 'open',
       planType: r.plan_type || 'one_off', dueDate: d10(r.due_date), progress: num(r.progress),
-      source: r.source || 'manual',
+      source: r.source || 'manual', sourceText: r.source_text || '', sourceRequestId: r.source_request_id || '',
       locked: !!r.locked, delayReason: r.delay_reason || '', delayReviewed: !!r.delay_reviewed,
       completedAt: r.completed_at || null, updates: []
     }),
     sysorders: r => ({
       id: r.id, type: r.type, refId: r.ref_id, userId: r.user_id, title: r.title, detail: r.detail || '',
       sev: r.sev || 'normal', dueAt: d10(r.due_at), status: r.status || 'open',
-      escalated: !!r.escalated, level: num(r.level), autoClosed: !!r.auto_closed,
+      escalated: !!r.escalated, level: num(r.level), autoClosed: !!r.auto_closed, sourceRequestId: r.source_request_id || '',
       createdAt: r.created_at, doneAt: r.done_at || null
     }),
     documents: r => ({
@@ -6137,7 +6269,7 @@ navigate('dashboard');
     inspections: r => ({
       id: r.id, equipmentId: r.equipment_id, templateId: r.template_id, inspectorId: r.inspector_id,
       scheduledAt: d10(r.scheduled_at), performedAt: r.performed_at || null,
-      status: r.status || 'scheduled', overall: r.overall || null, items: r.items || [], source: r.source || 'manual'
+      status: r.status || 'scheduled', overall: r.overall || null, items: r.items || [], source: r.source || 'manual', sourceText: r.source_text || '', sourceRequestId: r.source_request_id || ''
     }),
     leave: r => ({
       id: r.id, userId: r.user_id, type: r.type || 'annual', from: d10(r.from_date),
@@ -6149,7 +6281,7 @@ navigate('dashboard');
     }),
     notifications: r => ({
       id: r.id, userId: r.user_id, type: r.type, title: r.title, body: r.body || '',
-      read: !!r.read, at: r.at
+      read: !!r.read, at: r.at, sourceRequestId: r.source_request_id || ''
     }),
     vehicles: r => ({ id: r.id, plate: r.plate, model: r.model || '', driverId: r.driver_id, fuelType: r.fuel_type || '' }),
     templates: r => ({ id: r.id, name: r.name, category: r.category || 'machine', items: r.items || [] }),
@@ -6161,11 +6293,11 @@ navigate('dashboard');
   const DB = {
     tasks: o => ({ title: o.title, description: o.desc || null, owner_id: o.ownerId, created_by: o.createdBy,
       dept: o.dept || null, priority: o.priority, status: o.status, plan_type: o.planType,
-      due_date: o.dueDate || null, progress: num(o.progress), source: o.source || 'manual', locked: !!o.locked,
+      due_date: o.dueDate || null, progress: num(o.progress), source: o.source || 'manual', source_text: o.sourceText || null, source_request_id: o.sourceRequestId || null, locked: !!o.locked,
       delay_reason: o.delayReason || null, delay_reviewed: !!o.delayReviewed, completed_at: o.completedAt || null }),
     sysorders: o => ({ type: o.type, ref_id: o.refId || null, user_id: o.userId, title: o.title,
       detail: o.detail || null, sev: o.sev, due_at: o.dueAt || null, status: o.status,
-      escalated: !!o.escalated, level: num(o.level), done_at: o.doneAt || null }),
+      escalated: !!o.escalated, level: num(o.level), done_at: o.doneAt || null, source_request_id: o.sourceRequestId || null }),
     documents: o => ({ protocol: o.protocol, title: o.title, type: o.type, dept: o.dept || null,
       date: o.date || null, expires_at: o.expiresAt || null, keywords: o.keywords || [],
       file_name: o.fileName || null, file_url: o.fileUrl || null, size: num(o.size),
@@ -6189,10 +6321,10 @@ navigate('dashboard');
       fix: o.fix || null, parts: o.parts || [] }),
     inspections: o => ({ equipment_id: o.equipmentId, template_id: o.templateId || null,
       inspector_id: o.inspectorId, scheduled_at: o.scheduledAt || null, performed_at: o.performedAt || null,
-      status: o.status, overall: o.overall || null, items: o.items || [], source: o.source || 'manual' }),
+      status: o.status, overall: o.overall || null, items: o.items || [], source: o.source || 'manual', source_text: o.sourceText || null, source_request_id: o.sourceRequestId || null }),
     leave: o => ({ user_id: o.userId, type: o.type, from_date: o.from, to_date: o.to,
       days: num(o.days), status: o.status, reason: o.reason || null, decided_by: o.decidedBy || null }),
-    notifications: o => ({ user_id: o.userId, type: o.type, title: o.title, body: o.body || null, read: !!o.read }),
+    notifications: o => ({ user_id: o.userId, type: o.type, title: o.title, body: o.body || null, read: !!o.read, source_request_id: o.sourceRequestId || null }),
     vehicles: o => ({ plate: o.plate, model: o.model || null, driver_id: o.driverId || null, fuel_type: o.fuelType || null }),
     templates: o => ({ name: o.name, category: o.category, items: o.items || [] }),
     taskUpdates: o => ({ task_id: o.taskId, by_id: o.by, note: o.note || null, progress: num(o.progress) })
@@ -6323,6 +6455,14 @@ navigate('dashboard');
       const o = (r && r[0]) || { created: 0, escalated: 0, closed_auto: 0, total_open: 0 };
       const c = (b && b[0]) || { created: 0, escalated: 0, closed_auto: 0, total_open: 0 };
       return { krijuar: o.created + c.created, eskaluar: o.escalated + c.escalated, mbyllur: o.closed_auto + c.closed_auto, hapur: o.total_open + c.total_open };
+    },
+    /* krijim transactional: objekti + urdhri + njoftimi në një transaction */
+    async chatBootKrijo(kind, payload) {
+      if (!['task', 'inspection'].includes(kind)) throw new Error('Lloji i Chat Boot nuk është i vlefshëm');
+      const r = await api('/rest/v1/rpc/som_chat_boot_create', {
+        method: 'POST', body: { p_kind: kind, p_payload: payload || {} }
+      });
+      return (r && r[0]) || null;
     },
     async protokolli() { return await api('/rest/v1/rpc/next_protocol', { method: 'POST', body: {} }); },
     /* fshirje rreshti */
@@ -6899,6 +7039,93 @@ navigate('dashboard');
     await window.SOMLink.dergoRresht(kind, obj);
   }
 
+  function chatBootPayloadLocal(kind, obj) {
+    const source = obj.sourceText || obj.note || obj.raw || '';
+    const first = String(source).split(/\r?\n/).map(x => x.trim()).filter(Boolean)[0];
+    const title = obj.title || first || (kind === 'inspection' ? 'Inspektim i ri' : 'Detyrë e re');
+    const task = kind === 'task';
+    return {
+      request_id: obj.sourceRequestId,
+      title,
+      description: task ? (obj.desc || source || title) : (source || title),
+      source_text: source || title,
+      owner_id: task ? obj.ownerId : obj.inspectorId,
+      dept: obj.dept || null,
+      priority: obj.priority || 'normal',
+      plan_type: obj.planType || 'one_off',
+      due_date: task ? obj.dueDate : obj.scheduledAt,
+      equipment_id: task ? null : obj.equipmentId,
+      inspector_id: task ? null : obj.inspectorId,
+      items: task ? [] : (obj.items || [])
+    };
+  }
+
+  function chatBootBankHas(kind, requestId, id) {
+    return ((banka && banka[kind]) || []).some(o => o && o.id === id && o.sourceRequestId === requestId);
+  }
+
+  function chatBootReconcile(kind, obj, remote, S) {
+    const list = S[kind] || [];
+    const oldId = obj.id;
+    const duplicate = list.find(x => x !== obj && x && x.id === remote.object_id);
+    if (duplicate) {
+      Object.assign(duplicate, obj, { id: remote.object_id });
+      list.splice(list.indexOf(obj), 1);
+      obj = duplicate;
+    } else {
+      obj.id = remote.object_id;
+    }
+    const requestId = obj.sourceRequestId;
+    const orderType = kind === 'tasks' ? 'chat_boot_task' : 'chat_boot_inspection';
+    const orders = (S.sysorders || []).filter(o => o && (o.sourceRequestId === requestId || (o.type === orderType && o.refId === oldId)));
+    let order = orders[0];
+    if (!order) {
+      order = {
+        id: remote.order_id, type: orderType, refId: obj.id, userId: kind === 'tasks' ? obj.ownerId : obj.inspectorId,
+        title: kind === 'tasks' ? `Kërkohet llogari për detyrën: "${obj.title}"` : `Kërkohet llogari për inspektimin: ${obj.title || 'pajisja'}`,
+        detail: kind === 'tasks'
+          ? `Detyra u krijua nga Chat Boot. Merre përsipër, përditëso progresin dhe mbylle deri më ${fmtDate(obj.dueDate)}.`
+          : `Inspektimi u krijua nga Chat Boot. Kryeje dhe dorëzo çdo zë kontrolli deri më ${fmtDate(obj.scheduledAt)}.`,
+        sev: kind === 'tasks' && ['critical', 'high'].includes(obj.priority) ? 'high' : 'normal',
+        dueAt: kind === 'tasks' ? obj.dueDate : obj.scheduledAt, status: 'new', escalated: false, level: 1,
+        createdAt: new Date().toISOString(), doneAt: null
+      };
+      S.sysorders.unshift(order);
+    }
+    Object.assign(order, { id: remote.order_id, refId: obj.id, sourceRequestId: requestId, localFallback: false });
+    orders.slice(1).forEach(extra => { const ix = S.sysorders.indexOf(extra); if (ix >= 0) S.sysorders.splice(ix, 1); });
+
+    const notifications = (S.notifications || []).filter(n => n && (n.sourceRequestId === requestId ||
+      (n.type === 'sys_order' && n.userId === order.userId && n.body === order.detail)));
+    let notification = notifications[0];
+    if (!notification) {
+      notification = { id: remote.notification_id, userId: order.userId, type: 'sys_order',
+        title: '📌 Urdhër nga sistemi: kërkohet llogari', body: order.detail, read: false,
+        at: new Date().toISOString() };
+      S.notifications.unshift(notification);
+    }
+    Object.assign(notification, { id: remote.notification_id, sourceRequestId: requestId, localFallback: false });
+    notifications.slice(1).forEach(extra => { const ix = S.notifications.indexOf(extra); if (ix >= 0) S.notifications.splice(ix, 1); });
+    return obj;
+  }
+
+  async function sinkronizoChatBoot(S) {
+    if (!window.SOMLink || !window.SOMLink.chatBootKrijo) return 0;
+    let changed = 0;
+    for (const kind of ['tasks', 'inspections']) {
+      const list = S[kind] || [];
+      for (const obj of list.slice()) {
+        if (!obj || obj.source !== 'chat_boot' || !obj.sourceRequestId) continue;
+        if (chatBootBankHas(kind, obj.sourceRequestId, obj.id)) continue;
+        const remote = await window.SOMLink.chatBootKrijo(kind === 'tasks' ? 'task' : 'inspection', chatBootPayloadLocal(kind === 'tasks' ? 'task' : 'inspection', obj));
+        if (!remote || !remote.object_id || !remote.order_id || !remote.notification_id) throw new Error('Chat Boot RPC nuk ktheu të gjitha ID-të');
+        chatBootReconcile(kind, obj, remote, S);
+        changed++;
+      }
+    }
+    return changed;
+  }
+
   async function sinkronizo(meZorë) {
     if (!window.SOMLink || !window.SOMLink.keSesion()) return { ndryshuar: 0, gabim: 'pa sesion' };
     if (punon) {
@@ -6914,6 +7141,9 @@ navigate('dashboard');
     let ndryshuar = 0;
     let gabimKyProces = null;
     try {
+      /* Fallback-u i Chat Boot kthehet fillimisht në RPC idempotent. Kështu
+         sinkronizimi nuk krijon task lokal + task cloud si dy objekte. */
+      ndryshuar += await sinkronizoChatBoot(S);
       const ds = await sinkronizoSettings();
       ndryshuar += ds.ndryshuar || 0;
       if (ds.gabim) gabimKyProces = ds.gabim;
