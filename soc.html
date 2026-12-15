@@ -6003,10 +6003,28 @@ window.renderChatBoot = function () {
   </div>`;
 };
 
+/* PULSI I EPRORIT: kontrolli ditor bëhet edhe kur përdoruesi nuk hap
+   menunë “Eprori”. Chat Boot dhe veprimet e tjera vazhdojnë ta thërrasin
+   kontrollin menjëherë; ky puls mbulon hapjen e aplikacionit dhe rikthimin
+   pas mesnatës. */
+function runSupervisorBackground(refreshAfter) {
+  if (!S.settings.supervisor.enabled || typeof window.runSupervisor !== 'function') return null;
+  const lastRun = S.settings.supervisor.lastRun || '';
+  if (lastRun.slice(0, 10) === today()) return null;
+  const result = window.runSupervisor(true);
+  if (refreshAfter && result && (result.created || result.escalated || result.closed)) refresh();
+  return result;
+}
+window.runSupervisorBackground = runSupervisorBackground;
+
 // ---------------- Init ----------------
 $('#bell-icon').innerHTML = icon('bell', 20);
 $('#acting-select').innerHTML = S.users.map(u => `<option value="${u.id}" ${u.id === currentUserId ? 'selected' : ''}>${esc(u.name)} — ${esc(roleAL(u.role))}${u.tech ? ' (teknik)' : ''}</option>`).join('');
 runAutomation(false);
+runSupervisorBackground(false);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') runSupervisorBackground(true);
+});
 navigate('dashboard');
 </script>
 
@@ -6660,6 +6678,7 @@ navigate('dashboard');
     /* rindërto pamjen */
     if (typeof window.refresh === 'function') window.refresh();
     if (typeof window.navigate === 'function') window.navigate('dashboard');
+    if (typeof window.runSupervisorBackground === 'function') setTimeout(() => window.runSupervisorBackground(true), 0);
   };
 
   /* ------------------------------------------------------------- 2. Shiriti */
