@@ -34,6 +34,7 @@ class ChatBootFrontendAuditTest(unittest.TestCase):
         setup = Path(__file__).resolve().parents[1].joinpath("supabase_setup.sql").read_text()
         self.assertIn("source: r.source || 'manual'", self.html)
         self.assertIn("source: o.source || 'manual'", self.html)
+        self.assertIn("/rest/v1/rpc/som_chat_boot_tick", self.html)
         self.assertIn("add column if not exists source", schema)
         self.assertIn("som_chat_boot_tick", schema)
         self.assertIn("som_chat_boot_hourly", schema)

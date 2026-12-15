@@ -6318,8 +6318,11 @@ navigate('dashboard');
     /* eprori i vërtetë në server */
     async eproriNeRe() {
       const r = await api('/rest/v1/rpc/som_supervisor_tick', { method: 'POST', body: {} });
+      let b = [];
+      try { b = await api('/rest/v1/rpc/som_chat_boot_tick', { method: 'POST', body: {} }); } catch (e) { console.warn('[SOM] Chat Boot server tick:', e.message); }
       const o = (r && r[0]) || { created: 0, escalated: 0, closed_auto: 0, total_open: 0 };
-      return { krijuar: o.created, eskaluar: o.escalated, mbyllur: o.closed_auto, hapur: o.total_open };
+      const c = (b && b[0]) || { created: 0, escalated: 0, closed_auto: 0, total_open: 0 };
+      return { krijuar: o.created + c.created, eskaluar: o.escalated + c.escalated, mbyllur: o.closed_auto + c.closed_auto, hapur: o.total_open + c.total_open };
     },
     async protokolli() { return await api('/rest/v1/rpc/next_protocol', { method: 'POST', body: {} }); },
     /* fshirje rreshti */
