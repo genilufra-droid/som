@@ -44,6 +44,14 @@ class MultiTenantSaaSAuditTest(unittest.TestCase):
         self.assertEqual(config["routes"][0]["dest"], "/app.py")
         self.assertEqual(config["routes"][1]["dest"], "/soc.html")
 
+    def test_chat_boot_request_lookup_qualifies_returns_table_columns(self):
+        start = self.sql.index("create or replace function public.som_chat_boot_create")
+        end = self.sql.index("revoke all on function public.som_save_settings", start)
+        function_sql = self.sql[start:end]
+        self.assertIn("select r.actor_id,r.kind,r.object_id,r.order_id,r.notification_id,r.owner_id", function_sql)
+        self.assertIn("from som_chat_boot_requests r", function_sql)
+        self.assertNotIn("select actor_id,kind,object_id,order_id,notification_id,owner_id", function_sql)
+
     def test_sql_draft_documents_tenant_and_billing_contract(self):
         for marker in (
             "som_tenants",
