@@ -14,6 +14,9 @@ Applied migrations (in order) include:
 - `multi_tenant_saas_admin_v2`
 - `multi_tenant_saas_storage_v2`
 - `multi_tenant_saas_billing_v2`
+- `chat_boot_qualify_request_lookup` — fixes the transactional Chat Boot RPC by
+  qualifying request-table columns that otherwise collide with `RETURNS TABLE`
+  output names such as `kind` and `owner_id`.
 
 `supabase_multitenant.sql` is retained as a design/replay draft from the earlier
 single-file work; it is not a verbatim dump of the inline migrations above.
